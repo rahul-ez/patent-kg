@@ -6,12 +6,33 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = $PSScriptRoot
 $logDirectory = Join-Path $repoRoot 'output/logs'
 
-function Test-ApiReady([string]$Url) {
+function Get-ApiStatus([string]$Url) {
     try {
         $response = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 2
+    } catch {
+        # An HTTP error still means a service answered. A connection error
+        # can occur while Uvicorn starts or when the port is free.
+        if ($_.Exception.Response) { return 'unexpected' }
+        return 'unreachable'
+    }
+    try {
         $body = $response.Content | ConvertFrom-Json
-        return ($response.StatusCode -eq 200 -and $body.service -eq 'Patent Intelligence API' -and $body.status -eq 'ok')
-    } catch { return $false }
+        if ($response.StatusCode -eq 200 -and $body.service -eq 'Patent Intelligence API' -and $body.status -eq 'ok') {
+            return 'ready'
+        }
+    } catch {
+        # Another HTTP service may serve HTML instead of a health payload.
+        return 'unexpected'
+    }
+    return 'unexpected'
+}
+
+function Test-BackendReady {
+    $status = Get-ApiStatus 'http://127.0.0.1:8000/api/health'
+    if ($status -eq 'unexpected') {
+        throw 'Port 8000 is answering HTTP requests without a valid Patent Intelligence API health response. Free port 8000 and rerun start.ps1. If you previously ran this project with Chroma, check for a running patent_chroma container.'
+    }
+    return ($status -eq 'ready')
 }
 
 function Test-FrontendReady {
@@ -37,8 +58,57 @@ function Wait-ForService([string]$Name, [scriptblock]$Check, $StartedProcess, [s
 }
 
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
-$apiHealth = 'http://127.0.0.1:8000/api/health'
-if (Test-ApiReady $apiHealth) {
+$python = Join-Path $repoRoot 'venv/Scripts/python.exe'
+if (-not (Test-Path -LiteralPath $python)) {
+    throw 'Project Python environment is missing. Follow the README setup instructions first.'
+}
+
+function Get-AccountStorageStatus {
+    $result = & $python (Join-Path $repoRoot 'backend/scripts/database/check_account_storage.py')
+    if ($LASTEXITCODE -notin @(0, 1)) {
+        throw 'Account storage check could not run. Check the backend dependencies.'
+    }
+    try { return ($result | ConvertFrom-Json) }
+    catch { throw 'Account storage check did not return a valid status.' }
+}
+
+function Test-DockerReady {
+    # Windows PowerShell 5 treats redirected native stderr as an error record.
+    # An offline engine is an expected probe result, not a terminating error.
+    $previousErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & docker info --format '{{.ServerVersion}}' *> $null
+        return ($LASTEXITCODE -eq 0)
+    } finally { $ErrorActionPreference = $previousErrorAction }
+}
+
+$accountStorage = Get-AccountStorageStatus
+if (-not $accountStorage.ready -and $accountStorage.uses_compose_mysql -and $accountStorage.state -eq 'unreachable') {
+    if (-not (Get-Command docker.exe -ErrorAction SilentlyContinue)) {
+        throw 'Docker is required for the configured local MySQL. Install/start Docker Desktop and rerun this script.'
+    }
+    if (-not (Test-DockerReady)) {
+        $dockerDesktop = Join-Path $env:ProgramFiles 'Docker/Docker/Docker Desktop.exe'
+        if (-not (Test-Path -LiteralPath $dockerDesktop)) {
+            throw 'Docker Engine is unavailable. Start Docker Desktop and rerun this script.'
+        }
+        Write-Host 'Starting Docker Desktop for account storage...'
+        Start-Process -FilePath $dockerDesktop -WindowStyle Hidden
+        Wait-ForService 'Docker Engine' { Test-DockerReady } $null 'Docker Desktop diagnostics'
+    }
+    Write-Host 'Starting MySQL and waiting for its health check...'
+    Push-Location $repoRoot
+    try {
+        & docker compose up -d --wait --wait-timeout $StartupTimeoutSeconds mysql
+        if ($LASTEXITCODE -ne 0) { throw 'MySQL could not start. Check docker compose logs mysql.' }
+    } finally { Pop-Location }
+    $accountStorage = Get-AccountStorageStatus
+}
+if (-not $accountStorage.ready) { throw $accountStorage.message }
+Write-Host 'Account storage is ready.'
+
+if (Test-BackendReady) {
     Write-Host 'Backend is already running.'
 } else {
     $listener = Get-NetTCPConnection -State Listen -LocalPort 8000 -ErrorAction SilentlyContinue
@@ -47,16 +117,12 @@ if (Test-ApiReady $apiHealth) {
     if ($listener) {
         Write-Host 'Port 8000 is in use; waiting for the existing backend to become ready...'
     } else {
-        $python = Join-Path $repoRoot 'venv/Scripts/python.exe'
-        if (-not (Test-Path -LiteralPath $python)) {
-            throw 'Project Python environment is missing. Follow the README setup instructions first.'
-        }
         # A single Uvicorn process avoids the development reloader's extra
         # process. Logs and the server survive this launcher returning.
         $apiProcess = Start-Process -FilePath $python -ArgumentList @('-u', '-m', 'uvicorn', 'api.main:app', '--host', '127.0.0.1', '--port', '8000') -WorkingDirectory (Join-Path $repoRoot 'backend') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logDirectory 'backend.stdout.log') -RedirectStandardError $apiErrorLog -PassThru
         Write-Host "Starting backend (PID $($apiProcess.Id)); waiting for model loading..."
     }
-    Wait-ForService 'Backend' { Test-ApiReady $apiHealth } $apiProcess $apiErrorLog
+    Wait-ForService 'Backend' { Test-BackendReady } $apiProcess $apiErrorLog
 }
 
 if (Test-FrontendReady) {
@@ -76,7 +142,7 @@ if (Test-FrontendReady) {
     Wait-ForService 'Frontend' { Test-FrontendReady } $frontendProcess $frontendErrorLog
 }
 
-if (-not (Test-ApiReady 'http://localhost:5173/api/health')) {
+if ((Get-ApiStatus 'http://localhost:5173/api/health') -ne 'ready') {
     throw "The backend is healthy but the frontend API proxy is failing. Check the frontend logs in $logDirectory"
 }
 Write-Host 'Ready: http://localhost:5173'

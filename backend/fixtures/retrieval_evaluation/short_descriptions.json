@@ -1,0 +1,362 @@
+[
+  {
+    "id": "Q001",
+    "domain": "AI",
+    "source_patent_id": "096-306-350-702-673",
+    "query": "Turn a recording of a software planning meeting into draft tests that check the behaviors the team discussed."
+  },
+  {
+    "id": "Q002",
+    "domain": "AI",
+    "source_patent_id": "033-480-133-280-716",
+    "query": "Estimate how players will react to a proposed game feature by feeding a description of that feature to a prediction model."
+  },
+  {
+    "id": "Q003",
+    "domain": "AI",
+    "source_patent_id": "110-137-211-354-614",
+    "query": "Fit several neural predictors under one shared training objective while encouraging the predictors to make different errors."
+  },
+  {
+    "id": "Q004",
+    "domain": "AI",
+    "source_patent_id": "077-589-613-895-918",
+    "query": "Convert incoming documents to searchable text and locate the passages that answer an information request."
+  },
+  {
+    "id": "Q005",
+    "domain": "AI",
+    "source_patent_id": "040-154-062-317-648",
+    "query": "A computer-assisted labeling tool prepares examples for training a neural network."
+  },
+  {
+    "id": "Q006",
+    "domain": "AI",
+    "source_patent_id": "114-993-015-055-286",
+    "query": "Train a machine-learning model using work distributed across a central server and participant devices."
+  },
+  {
+    "id": "Q007",
+    "domain": "AI",
+    "source_patent_id": "169-618-102-713-110",
+    "query": "Process raw data from a scanner into medical images that software can analyze for indicators useful in diagnosis."
+  },
+  {
+    "id": "Q008",
+    "domain": "AI",
+    "source_patent_id": "108-065-238-753-648",
+    "query": "Combine patient-entered symptoms with passively collected wearable measurements in a digital companion for oncology care."
+  },
+  {
+    "id": "Q009",
+    "domain": "AI",
+    "source_patent_id": "191-757-363-188-323",
+    "query": "Find structured fields in an image of a document and return their contents without requiring manual transcription."
+  },
+  {
+    "id": "Q010",
+    "domain": "AI",
+    "source_patent_id": "031-151-090-830-975",
+    "query": "Recognize spoken words locally on an electronic device when an internet connection is unavailable."
+  },
+  {
+    "id": "Q011",
+    "domain": "Automotive",
+    "source_patent_id": "199-919-796-652-734",
+    "query": "An electric vehicle uses a transformer with multiple secondary windings to supply separate onboard power conversion circuits."
+  },
+  {
+    "id": "Q012",
+    "domain": "Automotive",
+    "source_patent_id": "037-986-127-198-015",
+    "query": "Plan an autonomous vehicle's motion in stages using detected objects and sensor observations of its surroundings."
+  },
+  {
+    "id": "Q013",
+    "domain": "Automotive",
+    "source_patent_id": "134-587-434-950-615",
+    "query": "Provide an interface outside a driverless vehicle through which an operator can communicate with its onboard controls."
+  },
+  {
+    "id": "Q014",
+    "domain": "Automotive",
+    "source_patent_id": "070-303-231-216-149",
+    "query": "Coordinate transmission shifting with engine startup as a hybrid vehicle switches from electric driving to combined propulsion."
+  },
+  {
+    "id": "Q015",
+    "domain": "Automotive",
+    "source_patent_id": "004-245-657-638-043",
+    "query": "Select operating modes in a hybrid drivetrain that couples its power sources through two planetary gear assemblies."
+  },
+  {
+    "id": "Q016",
+    "domain": "Automotive",
+    "source_patent_id": "110-853-089-757-520",
+    "query": "A fleet controller coordinates when autonomous vehicles visit fueling stations that can serve them without an attendant."
+  },
+  {
+    "id": "Q017",
+    "domain": "Automotive",
+    "source_patent_id": "159-561-259-203-613",
+    "query": "Use the path produced by an autonomous driving planner when deciding whether to trigger emergency braking."
+  },
+  {
+    "id": "Q018",
+    "domain": "Automotive",
+    "source_patent_id": "138-783-481-692-309",
+    "query": "Estimate what maneuvers a self-driving vehicle can still perform using health and performance data from its actuators."
+  },
+  {
+    "id": "Q019",
+    "domain": "Automotive",
+    "source_patent_id": "183-484-305-743-359",
+    "query": "Decide whether and where a vehicle should join a small convoy using information about the vehicles in the group."
+  },
+  {
+    "id": "Q020",
+    "domain": "Automotive",
+    "source_patent_id": "160-985-595-360-612",
+    "query": "Use operating data from an autonomous vehicle to forecast abnormal system states before they worsen."
+  },
+  {
+    "id": "Q021",
+    "domain": "Energy",
+    "source_patent_id": "024-743-101-937-686",
+    "query": "Combine rechargeable energy storage with a cell that can convert surplus, variable electricity into stored gas."
+  },
+  {
+    "id": "Q022",
+    "domain": "Energy",
+    "source_patent_id": "040-510-414-794-412",
+    "query": "Schedule when a local microgrid should generate or exchange electric power based on its changing supply and demand."
+  },
+  {
+    "id": "Q023",
+    "domain": "Energy",
+    "source_patent_id": "164-538-665-648-365",
+    "query": "Assemble a deployable local power network from modular renewable generation and storage units controlled as one system."
+  },
+  {
+    "id": "Q024",
+    "domain": "Energy",
+    "source_patent_id": "029-121-000-982-715",
+    "query": "Connect multiple stackable power storage units through switches that a controller configures for storing and delivering electricity."
+  },
+  {
+    "id": "Q025",
+    "domain": "Energy",
+    "source_patent_id": "174-849-446-505-189",
+    "query": "Provide data center power through a managed pool of electrical resources that can be allocated to loads as needed."
+  },
+  {
+    "id": "Q026",
+    "domain": "Energy",
+    "source_patent_id": "050-884-496-389-347",
+    "query": "Use a shunt-connected device to compensate load current on a network that also contains a local renewable generator."
+  },
+  {
+    "id": "Q027",
+    "domain": "Energy",
+    "source_patent_id": "097-967-108-563-18X",
+    "query": "Stack water-based rechargeable cells with shared bipolar structures to build a compact stationary energy store."
+  },
+  {
+    "id": "Q028",
+    "domain": "Energy",
+    "source_patent_id": "061-162-879-691-126",
+    "query": "Mount a solar panel on a dock using a height-adjustable pole and a panel support that can tilt and turn."
+  },
+  {
+    "id": "Q029",
+    "domain": "Energy",
+    "source_patent_id": "143-935-473-153-55X",
+    "query": "A networked controller coordinates power supplied to multiple charging stations used by electrical storage units."
+  },
+  {
+    "id": "Q030",
+    "domain": "Energy",
+    "source_patent_id": "198-492-255-013-589",
+    "query": "Coordinate an HVAC system, battery store, and utility connection through a common building power controller."
+  },
+  {
+    "id": "Q031",
+    "domain": "IoT",
+    "source_patent_id": "175-120-898-816-80X",
+    "query": "Estimate a wireless device's position with a message it broadcasts for surrounding network equipment to observe."
+  },
+  {
+    "id": "Q032",
+    "domain": "IoT",
+    "source_patent_id": "108-821-699-870-610",
+    "query": "An underwater robot collects water-quality measurements while its propulsion and buoyancy systems move it through a sampling area."
+  },
+  {
+    "id": "Q033",
+    "domain": "IoT",
+    "source_patent_id": "087-698-387-944-464",
+    "query": "Place a ring of dummy semiconductor patterns around an active array region on a chip intended for connected devices."
+  },
+  {
+    "id": "Q034",
+    "domain": "IoT",
+    "source_patent_id": "125-691-337-665-322",
+    "query": "Route messages about media programming to a viewer's available screens or devices using a connected TV system."
+  },
+  {
+    "id": "Q035",
+    "domain": "IoT",
+    "source_patent_id": "113-610-568-418-633",
+    "query": "Allow a single wireless device to keep radio attachments associated with two electronic subscriber profiles active concurrently."
+  },
+  {
+    "id": "Q036",
+    "domain": "IoT",
+    "source_patent_id": "065-159-776-824-326",
+    "query": "Have connected equipment report that its cellular radio link has failed so the network can handle the interruption."
+  },
+  {
+    "id": "Q037",
+    "domain": "IoT",
+    "source_patent_id": "114-533-819-724-257",
+    "query": "Process connected-device data at nearby shared facilities so raw sensor streams can be handled close to their source."
+  },
+  {
+    "id": "Q038",
+    "domain": "IoT",
+    "source_patent_id": "177-037-246-650-811",
+    "query": "Let a wireless terminal request initial network access by transmitting a preamble as part of a random access procedure."
+  },
+  {
+    "id": "Q039",
+    "domain": "IoT",
+    "source_patent_id": "175-634-823-108-110",
+    "query": "Reduce a connected handset's power use by changing how much downlink bandwidth it monitors in a low-power state."
+  },
+  {
+    "id": "Q040",
+    "domain": "IoT",
+    "source_patent_id": "037-112-793-286-677",
+    "query": "A connected irrigation controller manages water delivery from a small well based on remote observations and commands."
+  },
+  {
+    "id": "Q041",
+    "domain": "Mechanical",
+    "source_patent_id": "129-281-256-928-454",
+    "query": "Drive an accessory generator from the low-speed spool of a gas turbine through a gearbox linked to the engine's spools."
+  },
+  {
+    "id": "Q042",
+    "domain": "Mechanical",
+    "source_patent_id": "171-418-048-934-064",
+    "query": "Convert the vertical motion of a wave-driven float into rotary generator motion with a reciprocating yoke."
+  },
+  {
+    "id": "Q043",
+    "domain": "Mechanical",
+    "source_patent_id": "135-392-342-813-222",
+    "query": "Estimate the remaining life of an electromechanical actuator using a reliability model coupled to its drive system."
+  },
+  {
+    "id": "Q044",
+    "domain": "Mechanical",
+    "source_patent_id": "184-625-468-549-561",
+    "query": "Mount a turbine airflow valve where it can be replaced from outside the engine structure."
+  },
+  {
+    "id": "Q045",
+    "domain": "Mechanical",
+    "source_patent_id": "127-059-081-778-836",
+    "query": "Vary the small oscillating command applied to a fluid control valve when driving a hydraulic actuator."
+  },
+  {
+    "id": "Q046",
+    "domain": "Mechanical",
+    "source_patent_id": "151-097-898-994-557",
+    "query": "Accumulate fluid and release it in bursts to supply a wind turbine system during low-power operation."
+  },
+  {
+    "id": "Q047",
+    "domain": "Mechanical",
+    "source_patent_id": "002-387-617-380-392",
+    "query": "Estimate a machine shaft's rotation rate by tracking a marked region across frames from a camera."
+  },
+  {
+    "id": "Q048",
+    "domain": "Mechanical",
+    "source_patent_id": "049-523-483-615-035",
+    "query": "Use a moving vehicle inside a two-chamber water tower to help store energy as raised water and later recover it."
+  },
+  {
+    "id": "Q049",
+    "domain": "Mechanical",
+    "source_patent_id": "052-216-494-278-722",
+    "query": "Design a wind turbine blade with a movable spoiler and a mechanism that keeps the spoiler retracted when required."
+  },
+  {
+    "id": "Q050",
+    "domain": "Mechanical",
+    "source_patent_id": "006-395-224-160-466",
+    "query": "Use the rotation of a turbine propeller to operate a pump with multiple pistons."
+  },
+  {
+    "id": "Q051",
+    "domain": "Medical",
+    "source_patent_id": "039-817-360-732-347",
+    "query": "Provide a storage-stable liquid suspension of an acid-reducing medicine in a form intended for pediatric use."
+  },
+  {
+    "id": "Q052",
+    "domain": "Medical",
+    "source_patent_id": "008-446-563-975-715",
+    "query": "An elongated silicone device holds dispersed medication for sustained release inside the bladder."
+  },
+  {
+    "id": "Q053",
+    "domain": "Medical",
+    "source_patent_id": "038-740-779-270-832",
+    "query": "Tie the removal of a drug-delivery device's protective needle cap to a control that enables activation."
+  },
+  {
+    "id": "Q054",
+    "domain": "Medical",
+    "source_patent_id": "069-962-617-630-207",
+    "query": "A drug delivery system releases part of an active agent immediately and another part after a delay."
+  },
+  {
+    "id": "Q055",
+    "domain": "Medical",
+    "source_patent_id": "162-834-101-227-198",
+    "query": "Apply software safety limits to the commands issued by an automated insulin delivery controller."
+  },
+  {
+    "id": "Q056",
+    "domain": "Medical",
+    "source_patent_id": "003-290-124-627-292",
+    "query": "Move a drug cartridge plunger with a driven mechanism that travels along a curved guide to fit a compact device."
+  },
+  {
+    "id": "Q057",
+    "domain": "Medical",
+    "source_patent_id": "163-160-677-104-017",
+    "query": "Use a patch with microneedles to deliver a wound-healing composition to a localized area."
+  },
+  {
+    "id": "Q058",
+    "domain": "Medical",
+    "source_patent_id": "086-783-247-526-797",
+    "query": "Build a dental prosthesis that integrates several functions into an oral appliance."
+  },
+  {
+    "id": "Q059",
+    "domain": "Medical",
+    "source_patent_id": "054-910-358-585-392",
+    "query": "Provide a fluid connection between a medical delivery device and a medical spike."
+  },
+  {
+    "id": "Q060",
+    "domain": "Medical",
+    "source_patent_id": "180-724-402-827-176",
+    "query": "Use an expandable coated device to release a therapeutic agent locally at the wall of a vessel."
+  }
+]

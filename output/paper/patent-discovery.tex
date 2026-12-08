@@ -1,0 +1,187 @@
+\documentclass{ieeeaccess}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+
+\makeatletter
+\newcommand{\draftoddfoot}{\hfill{\footerpagefont\thepage}}
+\newcommand{\draftevenfoot}{{\footerpagefont\thepage}\hfill}
+\newcommand{\setdraftfooter}{%
+  \let\@oddfoot\draftoddfoot
+  \let\@evenfoot\draftevenfoot}
+\apptocmd{\ps@titlepage}{\setdraftfooter}{}{}
+\apptocmd{\ps@headings}{\setdraftfooter}{}{}
+\pagestyle{headings}
+\patchcmd{\@maketitle}
+  {{\vss\doifont Digital Object Identifier\space\@doi\vss}\vspace*{7.4mm}\par}
+  {\vspace*{2mm}\par}{}
+\makeatother
+
+\input{patent-discovery-results}
+
+\begin{document}
+\history{Research manuscript, November 2026.}
+\doi{}
+\title{From Invention Descriptions to Prior-Art Evidence with Semantic Search and Patent Graphs}
+\author{\uppercase{Anonymous manuscript}}
+\markboth{From Invention Descriptions to Prior-Art Evidence}{From Invention Descriptions to Prior-Art Evidence}
+
+\begin{abstract}
+Early-stage inventors can describe how a design works before they know the terms used in patent literature. We present a workflow that starts with a short invention description and returns inspectable prior-art candidates. PatentSBERTa retrieves similar patent text, family and technology-classification links expand candidate coverage, and a GraphSAGE model adds structural information to the ranking. A concept-level screening stage guides further comparison. We evaluate lexical, dense, hybrid, and graph-enhanced retrieval on a local pilot of 16 prompts and evaluate the three text rankers on an independent 64-query-family sample of DAPFAM. Locally, dense retrieval improves Recall@10 from 14.06\% to 15.63\% over BM25. Cosine-ranked graph expansion leaves the first ten results unchanged, while the default GraphSAGE blend reduces Recall@10 to 14.06\% and increases median retrieval latency. On the external sample, BM25, dense retrieval, and rank fusion achieve Recall@10 of \ExternalBMRecall, \ExternalDenseRecall, and \ExternalFusionRecall, respectively. A worked vaccine-cooler search illustrates the distinction between shared concepts and disclosure of the proposed mechanism. The results characterize where graph navigation adds context and how a novelty-based ranking signal can affect relevance.
+\end{abstract}
+
+\begin{keywords}
+Prior-art retrieval, invention search, semantic search, patent graphs, evidence provenance, reciprocal rank fusion
+\end{keywords}
+
+\titlepgskip=-15pt
+\maketitle
+
+\section{Introduction}
+\PARstart{A}{n} engineer proposes a portable vaccine cooler that sends a short heat pulse into a cooling pack and estimates how much cooling time remains from the temperature response. A patent search for the phrase \emph{remaining cooling time} may miss publications that describe similar measurements under a different term. Conversely, a result about heating an energy-storage unit can match several words and technical concepts while serving a different purpose. The researcher needs to find relevant documents and work out which parts of the mechanism each one actually describes.
+
+We study a workflow for that early decision. A researcher submits a short description. The system returns ranked publications and distinguishes text matches from results reached through patent families or technology classifications. The researcher can inspect those results, search around individual design elements, and use the evidence to decide what to read or test next. Our methods use titles and abstracts for ranking. Detailed evidence inspection can take the researcher to the underlying public patent documents.
+
+We ask three questions. First, how do lexical, dense, and hybrid rankers recover known references? Second, what changes when graph expansion and structural reranking are added to the same search? Third, what can the returned evidence tell a researcher about a proposed mechanism? We develop and instrument an end-to-end workflow, compare retrieval stages on matched inputs, and use an example to show how relevance and provenance can diverge. The measured contribution is the behavior of this particular workflow and its components.
+
+\section{Related Work}
+Lexical ranking systems such as BM25 offer a reproducible baseline for matching specialized words \cite{robertson2009}. Patent retrieval benchmarks such as CLEF-IP use known references to evaluate search methods \cite{clef2011}. DAPFAM groups publications by family and separates in-domain from out-of-domain references \cite{ayaou2026}. Citation-derived judgments capture part of the relevant literature and motivate separate human judgment for short descriptions.
+
+PatentSBERTa represents patent language in a semantic vector space \cite{bekamiri2024}. SEARCHFORMER illustrates the use of claim and passage supervision for the narrower task of prior-art retrieval \cite{searchformer2023}. Graph-based patent search also has precedent. Bj\"orkqvist and Kallio use examiner-citation supervision to train a graph search engine \cite{bjorkqvist2023}. Our implementation starts with a free-text description and uses the neighborhoods of retrieved publications. The ranking head predicts a metadata-derived novelty proxy rather than a query-conditioned relevance label. Its effect on reference recovery is therefore an empirical question.
+
+Public search tools serve adjacent needs. Google Patents supports keyword and classification queries and offers a keyword extractor for passages \cite{googlepatents}. Espacenet provides classification search and access to family citation records \cite{espacenet}. Patsnap documents feature extraction, multiple search strategies, and feature-by-feature novelty assessment in Eureka \cite{patsnap}. These tools inform the workflow comparison. Our quantitative comparisons use shared corpora and inspectable rankers as the unit of comparison.
+
+\section{Method}
+
+\begin{figure}[!t]
+\centering
+\small
+\setlength{\fboxsep}{5pt}
+\fbox{\begin{tabular}{@{}l@{}}
+Short description of an invention\\
+$\downarrow$ \enspace \textit{Encode title, abstract, and query text}\\
+Ten semantic seed patents\\
+$\downarrow$ \enspace \textit{Follow family links and shared CPC codes}\\
+Expanded candidate set\\
+$\downarrow$ \enspace \textit{Blend cosine similarity and graph score}\\
+Ranked publications with discovery provenance\\
+$\downarrow$ \enspace \textit{Inspect matches to individual concepts}\\
+Evidence for the researcher's next comparison
+\end{tabular}}
+\caption{Prior-art discovery starts with the mechanism described by the researcher.}
+\label{fig:workflow}
+\end{figure}
+
+\subsection{Task and Corpus}
+A query is a short description of a proposed mechanism. Fig.~\ref{fig:workflow} shows its path from semantic seeds to inspectable evidence. The local catalogue derives from six topic-filtered Lens exports and contains 58,428 publication records. The 36,353 indexed title-and-abstract groups span publications dated 2015 to April 2026. Each group shares a text representation for documents with identical normalized title and abstract. Individual publication identifiers remain available for navigation. Patent families indicate a documented relationship between publications, while Cooperative Patent Classification (CPC) assigns technology categories. A shared code can connect several mechanisms within a broad technology area.
+
+\subsection{Semantic Seeds and Graph Candidates}
+The application prepares the description using a configured language-model stage or a local text processing path. The ranking experiments hold the input text fixed. PatentSBERTa encodes the query and indexed patent text into 768-dimensional vectors. The system normalizes them and uses exact inner-product search with FAISS \cite{douze2025}. For normalized vectors $q$ and $p_i$, the semantic score is $s_i=q^\top p_i$.
+
+Let $S$ be the ten highest-scoring text matches. The expanded set is
+\begin{equation}
+  C = S \cup F(S) \cup P(S),
+  \label{eq:candidates}
+\end{equation}
+where $F(S)$ follows simple and extended family links and $P(S)$ joins publications through their exact shared CPC codes. Expansion excludes stubs and seed duplicates. The current implementation takes up to ten CPC candidates per code and caps the combined CPC additions at 100, prioritizing records with higher citation counts during preselection. Each added publication receives a semantic score against the same query. The result records whether a candidate entered through text retrieval, a family link, or a CPC match.
+
+\subsection{GraphSAGE and the Ranking Objective}
+A local graph contains the candidates and additional patent nodes for neighborhood context. Its edges encode family links, shared CPC codes, or a shared non-patent reference. Each node has a text embedding plus 12 metadata features covering citation counts, family size, jurisdiction, and domain. The additional context nodes contribute information to their neighbors. They enter the displayed result list only if they also qualify as candidates.
+
+GraphSAGE aggregates neighboring features \cite{hamilton2017}. A simplified layer updates patent $i$ by
+\begin{equation}
+h_i^{(\ell+1)} =
+ \sigma\left(W_s h_i^{(\ell)} +
+ W_n \operatorname{mean}_{j\in\mathcal{N}(i)} h_j^{(\ell)} + b\right).
+\end{equation}
+The deployed checkpoint applies successive aggregation layers and predicts a novelty proxy per candidate. The reranker rescales predictions within $C$ to $[0,1]$ and assigns a neutral value to ties when the range is zero. With graph score $g_i$, the default ranking is
+\begin{equation}
+  R_i = 0.70\,s_i + 0.30\,g_i.
+  \label{eq:ranking}
+\end{equation}
+A higher $g_i$ can move a less similar document upward. The graph score depends on the candidate set, neighborhood, metadata, and checkpoint. We evaluate this blend as deployed and interpret its gains or losses separately from the effect of candidate expansion.
+
+\subsection{From a Ranked List to Evidence}
+The individual result exposes the publication identifier, rank, text score, graph score when available, and discovery route. Identical title-and-abstract results are grouped for display and retain their related publication identifiers. After retrieval, the optional assessment extracts technical concepts and searches each separately. This lets a researcher distinguish a related component from evidence that connects multiple components.
+
+The idea-level screening score combines five heuristics on a 100-point scale. Novelty (30\%) uses inverse-rank-weighted text overlap and the graph score when supplied. Non-obviousness (35\%) uses concept distances, prior-art relationship signals, and optional model-based checks on the proposed combination. Landscape room (15\%) estimates crowding from similarity, activity status, and ownership. Claim breadth (10\%) summarizes classification scope and separation. Timing (10\%) uses the publication-year distribution of retrieved results. A technical-depth coefficient $c$ pulls the weighted score $B$ toward 50 using $50+c(B-50)$. The guidance stage uses overlap and weakness signals to suggest comparisons a researcher can make. These are screening heuristics whose research utility requires separate assessment from retrieval accuracy.
+
+\section{Experimental Design}
+\subsection{Local Pilot}
+The local pilot contains 16 previously prepared descriptions across four domains. They reuse four sets of known references, totaling 64 query--reference pairs after text-group alignment. We compare BM25, exact PatentSBERTa cosine, cosine with graph-expanded candidates, and the default GraphSAGE blend. We also apply reciprocal rank fusion (RRF) to the saved lexical and dense lists \cite{cormack2009}. For candidate $d$, each list containing it contributes $1/(60+\operatorname{rank}(d))$. The local saved rankings have depth ten. All rankers use the same normalized text groups and receive the original query. The graph stages ran successfully for all 16 queries. Median expanded pool size was 125.5 publications before grouping.
+
+\subsection{External Text-Retrieval Replication}
+The external run samples 64 DAPFAM query families disjoint from the earlier 40-query pilot. The fixed target pool contains the known positive targets of the chosen queries and 1,200 seeded background families, totaling 2,468 target families. BM25 and PatentSBERTa use the same English titles and abstracts. The query's own family ID is excluded, and RRF uses the first 100 results from each text ranker. The protocol measures retrieval against DAPFAM's citation-derived labels in an enriched target pool. It uses a patent family text as a query and does not enforce historical availability. We use it to test retrieval on independent labels and report the in-domain and out-of-domain subsets explicitly.
+
+Recall@10 is the share of a query's known references recovered in its first ten results. MRR@10 favors an earlier first relevant result. Binary nDCG@10 credits the positions of known hits relative to the ideal ordering. Within each benchmark, metrics are averaged across queries. DAPFAM's in-domain slice has 60 queries with at least one relevant in-domain document. The out-of-domain slice has 53. We estimate external paired Recall@10 differences with 10,000 bootstrap resamples of the 64 query families and hold the target pool fixed. Latency excludes model and index loading and includes dense query encoding. Graph timing includes graph access and inference. Local fusion uses saved rankings, so we leave its time unreported.
+
+\section{Results}
+
+\begin{table}[!t]
+\caption{Local pilot across 16 prompts and four reference sets.}
+\label{tab:local}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & R@10 & MRR@10 & nDCG@10 & Med. s\\
+\midrule
+BM25 & 14.06\% & .2522 & .1272 & .008\\
+Dense & 15.63\% & .1962 & .1168 & .109\\
+Dense + expansion & 15.63\% & .1962 & .1168 & 5.080\\
+Dense + GraphSAGE & 14.06\% & .1856 & .1067 & 22.765\\
+BM25 + dense RRF & 14.06\% & .3528 & .1574 & ---\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Effects of the Graph in the Local Pilot}
+Table~\ref{tab:local} shows that dense retrieval recovered one additional labeled query--reference pair relative to BM25. BM25 placed its first known reference higher on average. In this pilot, fusion improved MRR and nDCG relative to both individual text methods while yielding the same Recall@10 as BM25.
+
+Graph expansion followed by cosine sorting returned the same top ten in the same order on every query. The observed result follows from searching the same eligible index with exact cosine and reusing that score after expansion. Under the same grouping and tie rules, a previously indexed candidate outside the exact top ten cannot enter it at an unchanged cutoff. Graph paths still provide alternate publications and candidates for review beyond the initial list. To test whether these additions are useful, their own relevance needs to be judged.
+
+The default GraphSAGE blend increased Recall@10 for one prompt and reduced it for two. For a hybrid lithium-ion storage prompt, a known reference rose from outside the semantic top ten to rank six. For an autonomous vehicle stopping and routing prompt, a rank-three semantic reference fell outside the first ten. These shifts illustrate how a novelty-oriented score changes the order of evidence. Relative to dense retrieval, both expansion and GraphSAGE increased the time spent before returning the list.
+
+\begin{table}[!t]
+\caption{External replication across 64 query families and 2,468 targets.}
+\label{tab:external}
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Method & R@10 & MRR@10 & nDCG@10 & R@100\\
+\midrule
+\ExternalResultRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Recovery of External Citation References}
+Table~\ref{tab:external} reports the text retrieval replication. Recall@10 for in-domain versus out-of-domain targets was \ExternalBMDomains\ for BM25, \ExternalDenseDomains\ for dense retrieval, and \ExternalFusionDomains\ for fusion. The subsets are difficulty slices over each method's same ranking. \ExternalInterpretation
+
+\section{Worked Invention Search}
+In a recorded run, the input described a portable cooler with low-energy heaters and temperature sensors in its phase-change cooling packs. The design estimates cooling reserve from their temperature response and combines that estimate with journey conditions to warn before the payload warms. This is an illustrative search on the current catalogue, with local text processing and live graph stages.
+
+The search returned 105 grouped candidates. At rank one, WO~2025/129347~A1 describes deliberate heating in an energy-storage system \cite{heatingpatent}. Rank two, US~10,746,097~B2, entered through a family link and addresses heat exchange in compressed-air energy storage \cite{airpatent}. Both concern heating or energy storage. Their abstracts describe mechanisms serving different purposes from vaccine transport. At rank three, US~10,887,735~B2 describes sensing temperature in an insulated portable vaccine container and transmitting a notification when readings enter a specified range \cite{vaccinepatent}. This result makes the distinction between reacting to temperature and estimating a remaining thermal reserve concrete.
+
+The next research step is to inspect the claims and detailed description of the portable vaccine monitoring patent, then search specifically for estimators using a diagnostic heat pulse in a phase-change pack. The example shows how a researcher can use document identity, rank and provenance to narrow that investigation. It also exposes an early-ranking failure mode when broad thermal vocabulary dominates the intended measurement mechanism.
+
+\section{Limitations and Next Evaluation}
+The local pilot's four shared reference sets support stage debugging and descriptive comparisons. Query-specific, independently judged descriptions are needed for stronger inference. The external evaluation uses sampled families and incomplete citation judgments. Results may change in a full target collection, with longer document representations, or under a publication-date cutoff. Graph evidence depends on corpus coverage, date availability, and the relationships represented. The GraphSAGE objective and the retrieval objective should both be documented when interpreting the ranking. Future tests can compare the current ranking with inexpensive relation-based scores and supervised relevance methods trained on a separate query-family split.
+
+A follow-up review set contains 60 descriptions based on distinct catalogue families across six domains. The candidate pool uses indexed publications dated before the earliest known publication in each query family. It excludes the query's listed family and exact text aliases, and hides the origin and rank of results. Lexical, semantic, fusion, and date-filtered family and CPC candidates contribute to the pool. This is a publication-date filter on a present-day corpus and graph snapshot. It does not establish availability before filing. Independent grades are required before relevance results can be reported. A blinded workflow study can separately measure whether provenance helps reviewers identify supporting passages and choose a defensible next step. A matched public-tool case study can measure those same tasks while reporting differences in corpus coverage.
+
+\section{Conclusion}
+A short invention description can be connected to candidate publications and technical evidence through semantic ranking and patent graph navigation. In the local pilot, the default graph-aware ranker changed the order substantially enough to gain and lose labeled references, with a net recall decrease at ten. The external replication measures the comparative recovery of known references by lexical, dense, and hybrid ranking. Evidence traceability, relevance at a fixed review depth, and the latency cost of adding graph structure are the practical outcomes to measure as the workflow develops.
+
+\section*{Reproducibility}
+The accompanying project materials specify the local benchmark fixture, DAPFAM dataset revision and sample, scoring code, result logs, and review-pool generator. The benchmark runners pin the candidate representation and use common eligibility rules within each comparison. The short-description protocol and raw per-query rankings support further evaluation when relevance judgments are available.
+
+\bibliographystyle{IEEEtran}
+\bibliography{patent-discovery}
+
+\EOD
+\end{document}

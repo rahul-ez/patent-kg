@@ -81,11 +81,14 @@ start the backend and frontend together from the repository root:
 .\start.ps1
 ```
 
-The launcher reuses running services, starts missing services in the background,
-waits for API/model startup, and checks the frontend API proxy before reporting
-`Ready: http://localhost:5173`. Logs are saved under `output/logs/` (ignored by
-Git). MySQL and the configured Neo4j instance must already be running. Run the
-launcher again after restarting the computer or if a server has stopped.
+The launcher checks account storage first. For the local Compose MySQL on port
+3307, it starts Docker Desktop/MySQL if needed and waits until MySQL is healthy.
+It verifies the account tables, reuses running application services, starts
+missing services in the background, waits for API/model startup, and checks the
+frontend API proxy before reporting `Ready: http://localhost:5173`. Logs are
+saved under `output/logs/` (ignored by Git). Custom database servers and the
+configured Neo4j instance must be started separately. Run the launcher again
+after restarting the computer or if a server has stopped.
 The backend started by this launcher does not auto-reload Python changes;
 the separate-terminal commands below remain available for development.
 If PowerShell blocks the script under its execution policy, run

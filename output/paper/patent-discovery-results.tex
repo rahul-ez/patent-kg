@@ -1,0 +1,17 @@
+% Derived from artifacts/benchmarks/dapfam-paper-replication.json.
+\newcommand{\ExternalBMRecall}{19.98\%}
+\newcommand{\ExternalDenseRecall}{24.50\%}
+\newcommand{\ExternalFusionRecall}{24.60\%}
+\newcommand{\ExternalBMDomains}{26.41\% and 7.07\%}
+\newcommand{\ExternalDenseDomains}{33.97\% and 5.79\%}
+\newcommand{\ExternalFusionDomains}{32.30\% and 7.83\%}
+\newcommand{\ExternalResultRows}{%
+  BM25 & 19.98\% & .7404 & .4589 & 48.93\%\\
+  Dense & 24.50\% & .8432 & .5440 & 60.45\%\\
+  BM25 + dense RRF & 24.60\% & .8112 & .5458 & 60.76\%\\}
+\newcommand{\ExternalInterpretation}{%
+  Dense retrieval gained 4.53 percentage points over BM25 in Recall@10
+  (paired bootstrap 95\% interval $[2.18,6.95]$ percentage points).
+  Fusion gained 0.09 points over dense retrieval on the same queries
+  (interval $[-1.79,1.99]$). Dense retrieval achieved the highest first-hit
+  MRR, while fusion had the highest out-of-domain Recall@10 on this sample.}

@@ -54,7 +54,6 @@ export default function AuthPage({ signup = false }: { signup?: boolean }) {
           <button className="btn-primary" type="submit" disabled={pending || auth.status === 'loading'}>{pending ? (signup ? 'Creating account…' : 'Signing in…') : (signup ? 'Create account' : 'Sign in')}</button>
         </form>
         <p className="auth-switch">{signup ? 'Already have an account?' : 'New to the workspace?'}{' '}<Link to={signup ? '/login' : '/signup'} state={{ from }} className="text-link">{signup ? 'Sign in' : 'Create an account'}</Link></p>
-        <p className="advisory-note">Looking for an older case? Ask the project administrator to link it to your account.</p>
       </section>
     </main>
   </div>

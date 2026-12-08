@@ -1,0 +1,518 @@
+\documentclass{ieeeaccess}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+\hypersetup{pdftitle={Prior-Art Discovery and Invention Screening from Short Technical Descriptions}}
+
+\makeatletter
+\newcommand{\draftoddfoot}{\hfill{\footerpagefont\thepage}}
+\newcommand{\draftevenfoot}{{\footerpagefont\thepage}\hfill}
+\newcommand{\setdraftfooter}{%
+  \let\@oddfoot\draftoddfoot
+  \let\@evenfoot\draftevenfoot}
+\apptocmd{\ps@titlepage}{\setdraftfooter}{}{}
+\apptocmd{\ps@headings}{\setdraftfooter}{}{}
+\pagestyle{headings}
+\patchcmd{\@maketitle}
+  {{\vss\doifont Digital Object Identifier\space\@doi\vss}\vspace*{7.4mm}\par}
+  { }{}
+\makeatother
+
+\input{case-results}
+
+\begin{document}
+\history{Manuscript prepared November 2026.}
+\doi{}
+\title{Prior-Art Discovery and Invention Screening from Short Technical Descriptions}
+\input{author-details}
+\markboth{Prior-Art Discovery and Invention Screening}{Prior-Art Discovery and Invention Screening}
+
+\begin{abstract}
+Early-stage invention research begins with a description of how a design works. Relevant patents may describe the same mechanism using different terms, and a similarly worded result may disclose only one component. We present a system that accepts a short technical description, retrieves patent publications, exposes the relationships behind their discovery, and produces a preliminary concept-level assessment and refinement guidance. The system combines PatentSBERTa semantic retrieval with patent-family and technology-classification expansion and graph neural ranking. Shared embeddings let the retrieval and graph stages reuse public patent representations. In a controlled comparison on 64 held-out query families from the DAPFAM patent benchmark, semantic retrieval increased mean recall among the first ten results from 19.98\% with BM25 keyword ranking to 24.50\%. In a separate repeated CPU workload, embedding reuse and batching reduced the runtime of the graph-enabled pipeline from 100.22 to 9.47 seconds while preserving all 103 grouped results and their order. A worked vaccine-carrier case demonstrates retrieval, assessment, and guidance from the same input. The results support semantic candidate discovery and efficient reuse of public embeddings within an evidence-oriented research workflow.
+\end{abstract}
+
+\begin{keywords}
+Early-stage invention research, graph neural networks, patent retrieval, prior-art discovery, relevance evaluation, semantic search
+\end{keywords}
+
+\titlepgskip=-15pt
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+\PARstart{A}{n} engineer wants a vaccine carrier to warn that its cooling pack is running out of thermal reserve. In the proposed design, a controller briefly heats the pack and estimates its remaining cooling capacity from the resulting temperature response. Searching for \emph{remaining cooling time} may overlook a publication that describes the same measurement as a \emph{transient thermal response}. A search result about heating a battery might match several words while addressing a different engineering problem. Both cases make it difficult to decide which references merit detailed reading.
+
+The research problem has two parts. The first is discovery from sparse, variable descriptions of a mechanism. The second is evidence inspection. A researcher needs to see which parts of the proposed design are known, whether earlier documents connect those parts, and what distinction to investigate next. We designed a single workflow around these tasks. The researcher submits an idea, inspects ranked publications and their discovery routes, requests screening and guidance, and can later reopen the evidence associated with that version of the idea.
+
+We make three contributions.
+\begin{itemize}
+\item An implemented retrieval workflow that uses semantic search to find seeds, then explores patent families and shared technology classifications. Result provenance and score components help researchers understand the returned candidates.
+\item A concept-level screening engine that combines five explicit signals and records the evidence and technical detail underlying its assessment. The workflow connects that assessment to actionable research comparisons and retains the input and evidence in a saved case.
+\item Two controlled measurements addressing different claims. A corpus-matched external benchmark measures reference recovery for lexical and semantic text retrieval. A fixed-workload experiment measures how public embedding reuse affects the full graph-enabled retrieval path.
+\end{itemize}
+The worked case traces the entire workflow, including the interpretation and limits of its screening output.
+
+\section{Related Work}
+\label{sec:related}
+BM25 weights lexical matches using term frequency, document frequency, and document length \cite{robertson2009}. Patent information retrieval benchmarks such as the Cross-Language Evaluation Forum for Intellectual Property (CLEF-IP) use citation judgments for earlier-document retrieval \cite{clef2011}. DAPFAM provides family-level citation judgments with technology-domain partitions \cite{ayaou2026}. These judgments make comparisons reproducible, although reviewers may find useful uncited documents in a candidate list.
+
+PatentSBERTa encodes technical language for patent similarity and classification \cite{bekamiri2024}. SEARCHFORMER adapts a patent encoder for prior-art search using claim and relevant-passage supervision \cite{searchformer2023}. Graph methods also have precedent. Bj\"orkqvist and Kallio train a graph-based search engine using examiner-citation supervision \cite{bjorkqvist2023}. Our system uses public publication relationships to explore candidate context and deploys a GraphSAGE ranking head that estimates a metadata-derived novelty proxy. The model's objective matters when interpreting a change in rank, since the score can favor structural novelty over semantic overlap.
+
+Google Patents provides text and Cooperative Patent Classification (CPC) search and extracts keywords from longer inputs \cite{googlepatents}. Espacenet supports classification search, publication lookup, and examination records \cite{espacenet}. Patsnap Eureka accepts invention descriptions, extracts technical features, and supports feature-level comparison to references \cite{patsnap}. Our emphasis is a traceable path from short input to retrieved evidence, an explicit five-dimension screen, and separately scoped evaluation of retrieval and runtime. These product references describe their documented workflows. The ranking experiment uses a common corpus and published relevance judgments.
+
+
+\subsection{Positioning the Evaluation Questions}
+A literature passage can be useful for several reasons. It may disclose the same mechanism, establish that one component was already known, or suggest an alternative way to solve the underlying engineering problem. A patent-family link can provide a different publication of related material. An exact classification match can expose a neighboring solution that uses different wording. These evidence types motivate separate discovery routes and a result format that retains the reason for discovery.
+
+Three units of comparison matter. A \emph{retrieval benchmark} asks whether a ranker returns families with known relevance labels. A \emph{systems benchmark} asks whether a configuration computes the same workload with less cost. A \emph{research workflow check} asks whether a person can follow a result back to a publication, assess its relevance to a specific feature, and later recover the same evidence. A useful workflow can be demonstrated by a recorded case. Estimating usefulness across researchers and domains requires independent judgments and a study design that separates provenance from the quality of the underlying ranked list.
+
+These distinctions also govern the product comparison. Commercial and public interfaces search collections with their own coverage, text fields, update schedules, and query processing. A result absent from a local title-and-abstract index may be discoverable through a full-text interface with a different corpus. For that reason, the controlled reference-recovery experiment matches the available text and candidate universe. The product references establish which research tasks are already supported and provide context for the implemented workflow.
+
+\section{System Design}
+\label{sec:design}
+
+\begin{figure*}[!t]
+\centering
+\small
+\setlength{\fboxsep}{6pt}
+\begin{tabular}{@{}c@{\quad$\longrightarrow$\quad}c@{\quad$\longrightarrow$\quad}c@{}}
+\fbox{\begin{minipage}[c][.78in][t]{.255\textwidth}\raggedright
+\textbf{1. Describe the mechanism}\par\smallskip
+Enter a short idea and prepare the searchable text. Encode the query once.
+\end{minipage}} &
+\fbox{\begin{minipage}[c][.78in][t]{.255\textwidth}\raggedright
+\textbf{2. Discover related work}\par\smallskip
+Retrieve semantic seeds, explore family and CPC links, and score graph context.
+\end{minipage}} &
+\fbox{\begin{minipage}[c][.78in][t]{.255\textwidth}\raggedright
+\textbf{3. Inspect, assess, and revise}\par\smallskip
+Review concepts and references, identify follow-up comparisons, and save the run.
+\end{minipage}}
+\end{tabular}
+\caption{The system takes a short technical description as input and preserves the path from a search result to the researcher's next comparison.}
+\label{fig:workflow}
+\end{figure*}
+
+\subsection{Corpus and Identity}
+The local catalogue derives from six topic-filtered Lens exports covering artificial intelligence, automotive systems, energy, Internet of Things devices, mechanical systems, and medical technology \cite{lensfields}. It has 58,428 canonical publication records. Publication identifiers link the text, classifications, family relationships, and citations. The index contains 36,353 title-and-abstract groups of publications dated from 2015 to April 2026. Normalized identical titles and abstracts share a text representation. Individual publications retain separate identifiers, jurisdictions, and source links. A shared family or classification alone does not trigger text grouping.
+
+The implementation stores structured publication data and private research state in MySQL. A derived Neo4j graph holds linked public facts. FAISS provides an exact dense text index with an explicit row-to-publication map. The three stores share stable public publication identifiers. Corpus refreshes align the graph and vector index with the current catalogue. Figure~\ref{fig:workflow} summarizes the user-facing flow.
+
+
+\subsection{Catalogue Preparation and Consistency}
+A local publication has a catalogue row, zero or more relationship records, and a public identifier. Domain assignment, ownership, inventorship, classification, and cited material are imported as separate relations so that one publication can participate in several of each. The graph derives from those relations. The vector index derives from normalized title and abstract text. In both cases, the catalogue remains the reference for resolving a publication identifier. This arrangement lets the system update text indexing and graph links independently while retaining a shared identity contract.
+
+The data audit found that 22,075 publication rows shared normalized title-and-abstract text with an indexed representative. Keeping an indexed representative reduces repeated search hits and vector storage. Retaining the catalogue rows preserves distinctions that a text hash cannot represent. For example, US~12,153,417~B2 and US~2020/0194031~A1 are separately identified publications with the same normalized title and abstract in the snapshot. A result can present the matched text once and still expose both publication identifiers. Conversely, family links and classifications supply context even when text differs. They remain graph relationships.
+
+Table~\ref{tab:projection} shows representative counts verified independently in the authoritative catalogue and its graph projection. Classification edges are restricted to rows identified as CPC in the source. A label from another classification system has a different meaning and should not induce an exact shared-CPC traversal. Family links in the projection join retained publication records. The derived graph can support discovery across the retained collection while the coverage of its routes remains bounded by the import.
+
+\begin{table}[!t]
+\caption{Selected entities and relationships checked across the catalogue and graph projection.}
+\label{tab:projection}
+\centering\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+Projected entity or relation & Count\\
+\midrule
+Publications & 58,428\\
+Distinct CPC codes & 44,399\\
+Non-patent reference nodes & 181,955\\
+Publication--CPC links & 749,202\\
+Publication--reference links & 277,934\\
+Simple-family links & 136,444\\
+Extended-family links & 215,520\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The build verifies that publication identifiers and CPC-code sets agree across stores. The vector build also records the index position and representative publication for each retained text. Identifier-set agreement matters in addition to matching totals. A correct count would not reveal a stale mapping that assigns the vector for one document to another. The evidence package distinguishes this consistency check from the relevance experiment. Consistency establishes that the ranker can resolve its candidates to the intended records.
+
+\subsection{Query Preparation and Semantic Search}
+The system prepares a short input by cleaning it and extracting technical terms. A configured Gemini path can structure the input. The local path uses spaCy and deterministic fallbacks. The retrieval model receives the cleaned text. The controlled retrieval benchmark holds the input text fixed so rankers share the same input.
+
+PatentSBERTa produces a 768-dimensional vector for the query and for each indexed title and abstract. The system normalizes the vectors to unit length. For query $q$ and patent $i$, exact FAISS inner-product search ranks by cosine similarity
+\begin{equation}
+    s_i = \frac{q^\top p_i}{\lVert q\rVert\lVert p_i\rVert}.
+    \label{eq:cosine}
+\end{equation}
+The first ten results are the default semantic seeds. The system preserves the original rank where available and reuses the query vector when scoring added candidates.
+
+\subsection{Graph Expansion and Reranking}
+A semantic seed exposes a patent family and one or more technology classifications. The expander follows simple and extended family links and searches other publications with the same exact CPC code. If $S$ is the seed set, the candidate set is
+\begin{equation}
+    C=S\cup F(S)\cup P(S),
+    \label{eq:candidates}
+\end{equation}
+where $F$ expands through families and $P$ expands through shared CPC codes. The expander excludes incomplete placeholder records and repeat identifiers. It limits CPC matches to ten per code and 100 unique additions overall, using citation counts for preselection. Family expansions and CPC expansions are tagged separately, and each candidate receives a semantic score. Links supply a reason to inspect a publication and preserve visibility into where it came from.
+
+The local inference graph includes the candidate publications and additional patents that supply neighborhood context. Its edges connect patent-family members, publications with a shared CPC code, and publications citing a common non-patent reference. Each node starts with its text vector and 12 metadata features for citation and family counts, jurisdiction, and technical domain. A simplified GraphSAGE update \cite{hamilton2017} for node $i$ is
+\begin{equation}
+    h_i^{(\ell+1)}=\sigma\bigl(W_s h_i^{(\ell)}
+    +W_n\,\mathrm{mean}_{j\in\mathcal{N}(i)}h_j^{(\ell)}+b\bigr).
+    \label{eq:sage}
+\end{equation}
+The deployed model aggregates over multiple layers. Its default head estimates a novelty proxy for each candidate. For raw scores $r_i$, the reranker computes $g_i=(r_i-\min r)/(\max r-\min r)$ over the candidate set, using $0.5$ if the range is zero. Results are sorted by
+\begin{equation}
+    R_i=0.70\,s_i+0.30\,g_i.
+    \label{eq:rank}
+\end{equation}
+An alternate mode uses similarity to the centroid of local graph embeddings. Public result cards show text, graph, and combined scores when available. Grouping after ranking retains the best-ranked text representative and the list of matching publication variants.
+
+
+\subsection{Candidate Membership and Graph Signals}
+A request has three distinct sets. The seed set contains the highest-ranking text matches. The candidate set adds eligible family and CPC publications, and its members can appear in the result list. The inference set includes those candidates plus structural neighbors. The latter contribute information to message passing, and their presence in the inference set does not make them result candidates. A shared non-patent reference is a graph inference relation in the deployed model. Family or CPC expansion determines the additional result candidates in the live retrieval path.
+
+The inference graph is instantiated per query. The neighbor retrieval uses relation-specific bounds of 150 family, 250 CPC, and 150 shared-reference neighbors before combining the returned identifiers. The model builder obtains links among the included nodes, inserts both directions for message passing, and deduplicates patent pairs. The graph tensors therefore contain one row per included publication, alongside an edge-index representation. The browser graph can display typed relations and directions from the underlying data. The inference graph instead represents the adjacency used by GraphSAGE. Typed provenance in the user-visible view and untyped adjacency for aggregation serve these different purposes.
+
+The input layer has 780 features. Of these, 768 come from the text encoder. Three are the logarithm of one plus each of outgoing citation count, incoming citation count, and family size. Three are jurisdiction indicators for EP, US, and WO publications. The remaining six are domain indicators. The encoder projects the input to 256 dimensions. The first two aggregation layers return 128 and 64 dimensions, with a learned projection into the 64-dimensional residual path. A third layer produces 32 features for the prediction head. The alternate centroid mode uses the graph representation produced after the second aggregation layer. The scoring run consumes the trained checkpoint and therefore depends on the availability and compatibility of that artifact.
+
+Table~\ref{tab:signals} separates the meaning of each score. The same patent may receive a new graph score in a new search because its neighborhood and the normalization range change. The recorded outputs expose the source and graph mode so that a subsequent reader can interpret a high combined score in the context in which it was obtained. If graph expansion fails, the system can retain the text results. If graph scoring fails, it can still sort available candidates by their semantic scores and mark the graph stage accordingly.
+
+\begin{table}[!t]
+\caption{Sources and interpretation of ranking signals.}
+\label{tab:signals}
+\centering\small
+\begin{tabular}{@{}p{.27\columnwidth}p{.67\columnwidth}@{}}
+\toprule
+Signal & What it supports\\
+\midrule
+Text cosine & Similarity to the query's encoded description.\\
+Family route & Provenance through an exported family relation.\\
+CPC route & Provenance through a shared classification code.\\
+Graph score & Candidate-relative novelty proxy or local graph similarity, according to the active mode.\\
+Combined score & Search order obtained from the recorded text and graph components.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Vector Reuse and Saved Research}
+Graph expansion and GraphSAGE feature construction frequently request vectors for the same public text. The optimized implementation first reuses an exact indexed vector where possible. Other public vectors can be reused from an in-process cache or a persistent SQLite cache. The persistent cache namespaces vectors by the relevant embedding artifacts and uses the public text identity so that changed input or model versions refresh the entry. Remaining texts are encoded in batches. The query vector is request-local. This reduces repeated inference without changing which publication IDs are eligible for graph exploration.
+
+The browser interface presents ranked publications, a graph explorer, the assessment, and saved-case history. The application records an idea and its search settings in an analysis run. A run can retain the ranked evidence, assessment, and guidance. The authentication layer uses Argon2id password hashing, expiring server-side sessions with hashed tokens, and browser cookie and cross-site request forgery protections. Repository queries and transactions enforce case and run ownership. When the researcher evaluates a saved run, the server reuses that run's stored evidence. Configured Gemini calls can receive query text and selected evidence, while the local processing and guidance paths provide an alternative execution mode.
+
+
+\subsection{Cache Boundaries and Result Provenance}
+The vector store distinguishes an exact encoder input from a content group used for presentation. A title and abstract may normalize to the same display group while their literal encoder inputs differ. The reuse path first tries an existing indexed vector whose encoder input agrees. It then checks public-text hashes in its bounded memory cache and persistent cache. If no compatible value exists, it encodes the missing texts in batches. The memory cache holds up to 4,096 entries, the persistent cache is bounded at 20,000 entries across namespaces, and a model call can batch up to 32 missing texts. The concatenation of canonical title and abstract follows a versioned text formatter.
+
+A cache namespace incorporates the encoder identity, the configured model revision, and fingerprints of the relevant index artifacts and formatting settings. A process can keep a snapshot of the catalogue and index while serving requests. On a data refresh, the index and publication mapping need to be rebuilt together, and workers should reload the updated resources. The cache can be discarded and rebuilt from the authoritative sources. It stores vectors derived from public text, never input credentials or the user's private invention description. This boundary allows users to gain from shared reuse without mixing their research cases.
+
+Retaining a vector and retaining a ranking are separate operations. Two requests can reuse the same public embedding but induce different local graph sets. The graph representation and novelty proxy are recomputed in their respective contexts. A saved run preserves the exact results that informed a prior decision, including ranks and stage status. Keeping those results is useful to explain why two revisions of the same idea produced different neighbors or different score contributions.
+
+\subsection{Request and Persistence Semantics}
+The authenticated interface separates an editable case from an executed run. A case can contain multiple runs, each with the original idea and settings that were used at execution time. A new run has its own result snapshot. A successful retrieval can be returned with an explicit indication that saving failed. An operation that requires a complete persisted result has a separate failure path. This design helps the researcher distinguish searchable evidence available now from evidence that can be reopened later.
+
+Private operations derive ownership from the authenticated session and apply it at both route and persistence boundaries. In particular, a request to evaluate a stored run needs the server-resolved snapshot of that run's input and evidence. Supplied results cannot replace another account's saved evidence. The interface clears account-scoped research state when the session changes. The browser can remember a user-scoped pointer to a run and restore its contents from the server. These boundaries matter because the public catalogue can be shared while pre-filing ideas and research notes are private.
+
+Verification exercises both result reconstruction and failure behavior. The persistence checks cover repeated query identifiers, independent snapshots for multiple runs under a case, and rollback if a required record in a write fails. Graph viewing is read-only. The view reports actual projected relationship identities rather than rewriting the catalogue for an individual search. During the workflow review, a refreshed browser reopened the same ranked publications and assessment for the signed-in owner. This is evidence that the request, computation, and saved state refer to the same research operation.
+
+\section{Invention Assessment and Refinement}
+\label{sec:assessment}
+
+\subsection{Whole-Idea and Concept-Level Evidence}
+The assessment starts from the returned whole-idea results. It also extracts individual concepts such as a cooling pack, heater pulse, and temperature-based estimation. For each concept, it retrieves up to five text matches and enriches their classification data where available. The whole-idea evidence feeds the novelty dimension. The clusters of concept matches feed the combination, landscape, breadth, and timing signals and help a researcher see which features are disclosed together.
+
+
+\subsection{Concept Sets and Distinct Evidence Questions}
+Concept extraction supplies a short label and description for each component. The local extractor and the language-model path can produce different labels for the same input. As a result, the set of concept queries is part of the experimental input to an assessment. Each cluster contains separately ranked publications, their cosine scores and dates, and available classifications. Concept embeddings and index searches are batched. A publication can be relevant to several concepts, and its appearance in more than one cluster is useful for interpreting the proposed combination. Cluster-level counts may therefore represent retrieval instances rather than globally unique publications.
+
+The search operates at two granularity levels. A whole-idea hit answers how close a publication is to the submitted mechanism as described. A concept hit can help distinguish prior knowledge of a component from prior knowledge of the arrangement. For example, evidence of a temperature sensor in a portable container supports one feature. Evidence of a phase-change heat store supports another. To answer the intended invention question, a researcher still needs to check whether either document describes using a controlled perturbation and temperature response to infer remaining reserve.
+
+The same result may contribute differently to separate dimensions. A close text match tends to reduce estimated novelty. A set of close matches can also reduce apparent landscape room. The non-obviousness screen asks how connected the separate evidence clusters are. This explains why novelty and non-obviousness can differ substantially in a single run. The weighted blend records the contribution of each dimension and keeps its inputs available for inspection.
+
+\subsection{Novelty}
+For $m$ scored retrieval hits in returned order, the text novelty component is
+\begin{equation}
+    N_{\mathrm{text}}=\max\left(0,\,
+    1-\frac{\sum_{i=1}^{m} s_i/i}{\sum_{i=1}^{m} 1/i}\right).
+    \label{eq:textnov}
+\end{equation}
+Inverse-rank weighting emphasizes the first returned documents. If numeric graph scores are supplied, the novelty score is
+\begin{equation}
+    N=100\,\operatorname{clip}_{[0,1]}
+      \bigl(0.60N_{\mathrm{text}}+0.40\overline{g}\bigr).
+    \label{eq:novelty}
+\end{equation}
+The mean $\overline{g}$ summarizes the supplied graph signal across results. The engine uses the text component alone when that signal is unavailable. The assessment weights describe an idea-level screening heuristic. The earlier 70/30 weights determine the order of individual patents.
+
+\subsection{Non-Obviousness}
+The engine examines what the concept clusters suggest about the proposed combination. Table~\ref{tab:factors} lists the constituent signals and their maximum contributions. Combination difficulty blends the distance in the classification hierarchy, the graph path distance, and semantic embedding distance with weights 0.40, 0.30, and 0.30. Motivation to combine uses cross-cluster citation evidence and a model judgment when available. The reconstruction test asks the model to propose technical solutions from retrieved evidence and scores how rarely those solutions resemble the submitted idea at a fixed similarity threshold. The teaching-away and unexpected-effect terms are bonuses. The accumulated result is capped at 100. Fast mode assigns neutral values to motivation and reconstruction to reduce external model calls.
+
+\begin{table*}[!t]
+\caption{Signals used to screen evidence about the proposed combination.}
+\label{tab:factors}
+\centering\small
+\begin{tabular}{@{}p{.24\textwidth}p{.60\textwidth}r@{}}
+\toprule
+Signal & What the implementation measures & Max points\\
+\midrule
+Combination difficulty & Distance between concept clusters in classification, graph structure, and embedding space. & 25\\
+Motivation to combine & Degree to which cross-citations and model review suggest a reason to combine the concepts. Less support raises the score. & 20\\
+Cross-domain novelty & Diversity of top-level classification sections and domain tags represented by the retrieved clusters. & 15\\
+Reconstruction difficulty & Fraction of attempts in which a model supplied with the retrieved evidence fails to propose a sufficiently similar solution. & 15\\
+Citation isolation & Separation of concept clusters based on family links and shared non-patent references. & 10\\
+Long-felt need & Year span, citation activity, and the absence of a dominant highly cited publication as indirect signals. & 10\\
+Teaching away & Negative framing in cited literature near a concept term, treated as a clue for manual review. & 5 bonus\\
+Unexpected effect & A quantitative performance claim that a model judges surprising relative to the available evidence. & 5 bonus\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+
+\subsection{Combination Evidence and Missing Signals}
+The six base terms in Table~\ref{tab:factors} contribute at most 95 points in the implementation. A normalized base term $x_j$ contributes its configured weight $w_j$ multiplied by $100x_j$. The two bonus terms can add up to five points each, after which the total is clipped to 100. The engine also exposes the constituent evidence and the contribution of each term. The landscape can appear alongside the non-obviousness breakdown as context. It receives its own weight in the overall blend.
+
+The reconstruction component measures the fraction of generated proposals that exceed a cosine similarity of 0.75 to the supplied idea. If $m$ of $n$ sampled proposals exceed the cutoff, its component is $1-m/n$. The reconstruction result depends on the supplied public references, the prompt, and the language model's behavior. It is an operational test of whether the model proposes a similar design with that context. The observed fraction does not measure what an examiner or practitioner would infer. A fast-mode run records this slot and the motivation slot as neutral contributions. An unavailable bonus remains a zero bonus where the corresponding evidence cannot be processed.
+
+For the cross-domain component, the implementation measures how many CPC sections and domain tags appear across the clusters. The base is a weighted combination of the section and domain coverage fractions, with weights 0.65 and 0.35. A capped bonus applies when at least two concepts use distinct sections. This signal can be high if the retrieved documents span several fields, even when two or more specific concepts still share high-level classifications. In contrast, the claim-breadth scorer checks overlap for each concept in relation to the other concepts. Its output uses the observed depth and separation of those codes.
+
+For teaching away, the system searches text associated with cited publications for negative language near concept terms. A match suggests specific material for manual reading. For unexpected effect, a model checks whether the description provides a quantitative performance claim and judges its apparent surprise relative to retrieved context. Those values are heuristic evidence prompts. Reporting a measured outcome and its source remains important when relying on either signal.
+
+\subsection{Landscape, Claim Breadth, and Timing}
+The landscape scorer counts concept hits with text similarity at least 0.50. If $d$ is that count, $a$ the active-status share, and $u$ the ownership concentration among the leading assignees, the standard landscape score is
+\begin{equation}
+ \frac{L}{100}=0.35\!\left(1-\min\left(\frac{d}{20},1\right)\right)
+      +0.35(1-a)+0.30(1-u).
+ \label{eq:landscape}
+\end{equation}
+The ownership term compares counts for the leading two assignees to the total for up to five leading assignees. The score characterizes crowding in the retrieved evidence.
+
+Claim breadth uses the mean classification depth $\bar{d}_{\mathrm{CPC}}$ and the fraction $U$ of concepts whose highest-level CPC sections are distinct from those of the other concepts. With depth scaled from 1 to 5, the breadth is
+\begin{equation}
+ \frac{B}{100}=0.55\!\left(1-\frac{\bar{d}_{\mathrm{CPC}}-1}{4}\right)+0.45U.
+ \label{eq:breadth}
+\end{equation}
+Timing uses the age of the newest retrieved publication, the relative publication activity in the newer and older halves of the observed timeline, and the total publication-year span capped at 20 years. The app scales these terms to $[0,1]$ and applies weights of 0.40, 0.35, and 0.25, respectively. These two metrics describe the classification and time profile of nearby documents.
+
+\subsection{Composite Score and Research Directions}
+If $N$, $O$, $L$, $B$, and $T$ are the novelty, non-obviousness, landscape, claim breadth, and timing scores out of 100, the raw blend is
+\begin{equation}
+    S=0.30N+0.35O+0.15L+0.10B+0.10T.
+    \label{eq:composite}
+\end{equation}
+The technical-depth detector uses entity density, numerical detail, and technical-term richness. It selects a coefficient $c$ of 0.40, 0.65, or 0.90 for low, medium, or high depth. The displayed score $50+c(S-50)$ gives a less decisive result when the description contains fewer technical details. A separate rule-based screen surfaces cues associated with selected provisions of Section~3 of the Indian Patents Act \cite{indiapatentact}. The assessment reports rule matches and supporting text cues separately from the score.
+
+The refinement stage interprets overlaps and low-scoring dimensions, chooses domain-specific strategies, and highlights close publications. Gemini can render the selected strategies and gaps as readable guidance, and a local template can explain the same selected points when Gemini is unavailable. The researcher's next step is to inspect the cited publications and decide whether the proposed design differs on an important feature. The score and recommendations provide a structured aid for that inspection.
+
+
+\subsection{Audit of Technical-Depth Adjustment}
+The depth coefficient uses signals measured per 100 words so that the input length and the amount of recognized detail play separate roles. Let $e$, $q$, and $r$ denote the recognized entity density, quantitative density, and technical-term richness. The intermediate depth score in the implementation is
+\begin{align}
+ H={}&0.40\min(e/10,1)+0.40\min(q/5,1)\notag\\
+    &+0.20\min(r/5,1).
+\end{align}
+High depth applies if $H$ is at least 0.55 or if the recognized entity and quantitative densities reach 4 and 2. Otherwise, medium depth applies if $H$ is at least 0.25, if the entity density reaches 1.5, or if quantitative density reaches 0.8. The remaining cases use low depth. These heuristics help explain how a technically worded description can receive a low coefficient when it supplies few recognized entities or quantitative constraints.
+
+The displayed screening score remains closer to 50 when $c$ is lower. A low-depth score can move upward or downward relative to the raw blend depending on which side of 50 that blend falls. The interface's verdict boundaries are 35, 55, and 75. They are configured decision boundaries. A separately displayed eligibility flag can change the qualitative review context without changing those arithmetic contributions. The case below reports both the raw score and the adjusted score so that a reader can reproduce this step.
+
+\section{Evaluation}
+\label{sec:evaluation}
+
+\subsection{Controlled Comparison of Text Retrieval}
+We drew 64 query families from the DAPFAM citation benchmark, excluding all 40 query families in an earlier pilot. The common collection contains 2,468 target families consisting of 1,268 distinct targets with a known positive relation to at least one sampled query and 1,200 seeded background families. Each method searches English titles and abstracts and excludes the query's own family identifier. The lexical ranker uses lowercased word tokens, $k_1=1.2$, and $b=0.75$. The dense ranker uses PatentSBERTa and exact cosine search. The seed is 20261124.
+
+Recall@$k$ measures the fraction of known citation targets returned within the first $k$ results. Mean reciprocal rank (MRR) rewards the rank of the first known hit, and normalized discounted cumulative gain (nDCG) rewards the placement of all known hits. We average over query families. Table~\ref{tab:retrieval} summarizes the comparison. The paired improvement in Recall@10 was 4.53 percentage points, with a 95\% bootstrap percentile interval of $[2.18,6.95]$ points (10,000 resamples of query families with the target pool held fixed). At depth 100, semantic retrieval recovered 60.45\% of known citations on average, compared with 48.93\% for BM25.
+
+\begin{table}[!t]
+\caption{Lexical and semantic reference recovery on the same 64 DAPFAM query families and 2,468 target families.}
+\label{tab:retrieval}
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Metric & BM25 & PatentSBERTa\\
+\midrule
+Recall@10 & 19.98\% & \textbf{24.50\%}\\
+MRR@10 & 0.7404 & \textbf{0.8432}\\
+nDCG@10 & 0.4589 & \textbf{0.5440}\\
+Queries with a known hit in top ten & 58/64 & \textbf{61/64}\\
+Recall@100 & 48.93\% & \textbf{60.45\%}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Units, Ranking Measures, and Uncertainty}
+The external query is a patent family represented by its English title and abstract. The relevance judgments are citation-derived family identifiers. The experiment compares rankings produced from the same English text fields and eligibility rule. A known reference in a different publication of the same family is counted at the family level. This representation prevents one family from contributing several hits because its material was published in several jurisdictions. The local result interface retains legal publication identifiers because a researcher may need to inspect a specific document.
+
+For query $q$, let $Y_q$ be its set of known relevant family IDs, let $r_{qj}$ be one if the result at rank $j$ belongs to $Y_q$ and zero otherwise, and let $j_q$ be the first such position. The metrics use
+\begin{align}
+ \mathrm{Recall}_q@k &=
+      \frac{\sum_{j=1}^{k}r_{qj}}{|Y_q|},\\
+ \mathrm{DCG}_q@k &=
+      \sum_{j=1}^{k}\frac{r_{qj}}{\log_2(1+j)},\\
+ \mathrm{nDCG}_q@k &=
+      \frac{\mathrm{DCG}_q@k}{\mathrm{IDCG}_q@k}.
+\end{align}
+The ideal discounted cumulative gain is computed by placing the known relevant families first up to the cutoff. Reciprocal rank at $k$ is $1/j_q$ for a known hit within the cutoff and zero otherwise. Averaging per-query metrics gives the same weight to each family query. Consequently, the reported recall describes the mean fraction recovered per query, rather than a pooled ratio over all citation pairs.
+
+The paired interval takes the per-query recall difference between the two methods, resamples those differences, and recalculates the mean while holding the target pool fixed. It describes sampling uncertainty over the observed query families. Selection of a different target corpus, different date restrictions, or manual relevance labels could change both the point estimate and its uncertainty. The positive and background target-sampling rule is fixed within the comparison and can be reproduced from the supplied seed and identifiers.
+
+At depth five, the same run found at least one known reference for 53 of 64 queries with BM25 and 59 of 64 queries with PatentSBERTa. Mean Recall@5 increased from 13.08\% to 14.17\%, and binary nDCG@5 increased from 0.5568 to 0.6140. The early-ranking and deeper-cutoff results are complementary. A reader who examines only five results benefits from an earlier relevant item, whereas a broader review also needs to recover more of the known reference set. The evidence files retain the full rankings and metric summaries for each evaluated query.
+
+\subsection{Runtime of the Graph-Enabled Pipeline}
+The second experiment compared the graph-enabled pipeline before and after public vector reuse and batched encoding. We ran a fixed public wearable-sensor input with ten initial seeds on a CPU, using the same 58,428 public publications, 36,353 indexed texts, graph data, and checkpoint. Query preparation was held fixed. Pipeline wall time begins after imports and resource preloading and excludes HTTP transport, saving, and external model calls. The repeated workloads preserved identical ranked publication IDs. The maximum absolute difference observed in rounded semantic and combined scores was $10^{-6}$.
+
+Table~\ref{tab:cache} compares the five recorded conditions. In the same-process repeat, retrieval fell from 100.22 to 9.47 seconds, about a $10.6\times$ speedup for this workload. The baseline made 347 calls to the text encoder. With a warm cache, one call encoded the private query. A new process could also reuse persisted public vectors and finished the same workload in 10.96 seconds. Both graph stages completed in every condition.
+
+\begin{table}[!t]
+\caption{Fixed CPU-workload before and after public embedding reuse. Each condition produced 103 grouped results in the same order.}
+\label{tab:cache}
+\centering\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Condition & Seconds & Encoder calls & Texts encoded \\
+\midrule
+Baseline, first run & 98.90 & 347 & 347\\
+Baseline, repeat & 100.22 & 347 & 347\\
+Optimized, empty cache & 34.76 & 5 & 98\\
+Optimized, warm repeat & \textbf{9.47} & \textbf{1} & \textbf{1}\\
+Optimized, restart & 10.96 & 1 & 1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Output Equivalence and Runtime Attribution}
+A speedup in retrieval is meaningful only if the compared workloads return equivalent evidence. The runtime experiment therefore compares the complete ordered list of grouped publication IDs in addition to elapsed seconds. It also compares the rounded semantic and combined scores for the matched IDs. The query input, seed depth, graph traversal limits, checkpoint, and result grouping were held fixed. Each recorded condition contained 114 candidate publications and 544 additional neighborhood nodes before display grouping. This distinguishes the amount of graph work from the number of results presented to the researcher.
+
+The optimization exchanges repeated encoder calls for in-memory reconstruction, persistent lookup, or batched encoding of unique missing public texts. In the first optimized run, 98 texts were encoded in five calls. That count includes the private query and 97 public text misses. On the warm repeat, the text encoder handled one query in one call. The optimized reports also instrument the elapsed time for graph neighborhood selection, embedding retrieval, edge lookup, and inference. The baseline records encoder timing and total time, and the newer instrumented run gives a more detailed stage breakdown.
+
+The warm repeat's graph edge lookup took approximately 8.09 seconds of the 9.47-second pipeline. The query embedding took approximately 0.064 seconds. In the optimized cold-cache run, the graph stage acquired node embeddings in about 14.88 seconds, compared with roughly 0.013 seconds on the warm repeat. Those stages identify why further encoder speed would have limited impact on the measured warm workload. They also show why a graph-enabled run on a new input or empty cache can take longer. The stage timings in the raw outputs distinguish an inclusive graph duration from its sub-stages so that analysis does not double-count the components.
+
+\subsection{Workflow Verification}
+A separate authenticated integration run exercised the configured language model, semantic retrieval, graph expansion, GraphSAGE ranking, screening, and improvement guidance. It saved 94 grouped results and the associated assessment and guidance. After sign-out and sign-in the owner reopened the saved run. Automated live database checks exercised two account owners, cross-account access restrictions, session revocation, and transactional persistence. The integration run demonstrates execution and recovery of research state. The two controlled experiments quantify reference recovery and repeated-workload runtime.
+
+
+\subsection{Verification Evidence and Replication Boundaries}
+The system checks and the two controlled experiments address different forms of repeatability. Identity checks compare the publication and code sets used by catalogue and graph queries. Ranking checks use known external labels under a fixed candidate set. Runtime checks preserve the ranked output across changes to the computation. Workflow checks verify that a user can execute an analysis, save it, and retrieve the records that supported a decision.
+
+\begin{table}[!t]
+\caption{Units of verification and the evidence available for each.}
+\label{tab:verification}
+\centering\small
+\begin{tabular}{@{}p{.29\columnwidth}p{.65\columnwidth}@{}}
+\toprule
+Unit & Recorded check\\
+\midrule
+Catalogue & Agreement of publication IDs and CPC codes across the catalogue and graph.\\
+Reference recovery & Same eligible DAPFAM targets, rank depth, and citation judgments for both text rankers.\\
+Runtime & Same ordered result IDs and equivalent rounded scores across fixed-workload runs.\\
+Case history & Owner can retrieve prior run, assessment, and guidance after reauthentication.\\
+Worked case & Public input, rank provenance, score components, and guidance retained for review.\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The checks in Table~\ref{tab:verification} support different claims. For example, a successful stored assessment demonstrates that the application executed and recovered its screening calculation. Measuring whether an assessment accurately describes a proposed design requires a separate human evaluation. Keeping the evidence sources distinct prevents completed requests from being interpreted as correctness labels for the underlying conclusions.
+
+\section{Worked Case}
+\label{sec:case}
+A public example describes a portable vaccine carrier with low-energy heaters and temperature sensors embedded in phase-change cooling packs. The idea is to estimate remaining thermal reserve and use that estimate to warn before the payload temperature rises. We ran the complete analysis with local query processing, fast assessment, and local guidance. The pipeline returned \CaseCount\ grouped publication results with both graph stages completed. The assessment extracted \CaseConceptCount\ concepts. The study materials include the exact input and output.
+
+At rank three, \CaseVaccinePublication\ \cite{vaccinepatent} describes temperature sensing in an insulated portable container and sends a notification when readings meet a specified range. The relevant comparison is between reacting to measured temperature and actively estimating remaining thermal reserve. A separate follow-up is the use of phase-change material in refrigerated transport, illustrated by EP~4,549,849~A1 \cite{transportpatent}. Such examples help the researcher turn an overlap signal into a specific feature to compare in the claims and description.
+
+Table~\ref{tab:case} gives the recorded screening output. The weighted pre-adjustment score was \CaseRaw\ and the depth coefficient was \CaseConfidence. The resulting score was \CaseTotal\ out of 100. \CaseGuidanceSentence\ One manual follow-up is to inspect whether a retrieved design applies a controlled heat pulse to diagnose the state of a phase-change pack. This example illustrates the end-to-end use of an idea, references, and next steps.
+
+\begin{table}[!t]
+\caption{Observed screening output for the vaccine-carrier example. Scores are preliminary indicators on a 100-point scale.}
+\label{tab:case}
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Dimension & Weight & Score\\
+\midrule
+\CaseRows
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Reading the Search Evidence}
+Of the 103 grouped results, eight retain a semantic seed as their representative, five retain a family-discovered publication, and 90 retain a CPC-discovered publication. These are counts of displayed representatives after grouping. The search requested ten initial seeds, so the eight surviving seed representatives illustrate that later grouping can change how many results carry a particular discovery label. The counts indicate which paths populated the research view. They do not identify which results actually disclose the proposed mechanism.
+
+The vaccine monitoring result had a cosine score of 0.7342, the highest whole-idea similarity in the screening snapshot. Its third place is the combined rank, which incorporates the graph component and describes the result's position in this specific run. In an evidence review, the source document helps separate what is already disclosed from the design question. Its temperature sensor and notification procedure provide evidence for monitoring in a portable container. The proposed heat pulse concerns how the thermal state and remaining reserve might be estimated. The important comparison is the response measurement, the inference from that measurement, and the controller action based on the inferred reserve.
+
+A researcher could build a feature-by-reference worksheet with the cooler enclosure, phase-change thermal storage, controlled heat pulse, measured temperature response, reserve estimator, and warning decision as distinct entries. An abstract-level match would be used to decide which documents to read. A claim, paragraph, or figure would be recorded for each confirmed disclosure. For a feature with ambiguous support, the worksheet could retain the exact passage and the reason interpretation remains uncertain. This preserves the connection between a ranked retrieval result and the technical conclusion drawn from it.
+
+\subsection{Reading the Assessment Breakdown}
+The concept extractor returned six labels. They cover a portable vaccine carrier, low-energy heater pulses, temperature sensors, phase-change cooling packs, remaining cooling capacity, and controller scheduling. The five-hit limit yields 30 concept-search results for this input. Some concepts correspond to clear technical subsystems, while the scheduling phrase illustrates the coarser granularity possible with local extraction. Editing a query to state what triggers a pulse, which response is measured, and how a state estimate updates a warning would make the intended distinction easier to inspect.
+
+Table~\ref{tab:case-evidence} reports the values behind the headline scores. In novelty, the greater text novelty component and smaller graph component blend to 35.4 points. The landscape had 30 instances at the similarity threshold, beyond the cap of 20 for the density penalty. The active share and assignee terms supply the remaining contribution to its 33.7-point value. Claim breadth is low because the retrieved classifications are mainly near the deepest level and the concept sections overlap. Timing gives a low recency component because the newest publication in the groups is from the reference year. These details give more actionable explanations than a single composite number.
+
+\begin{table*}[!t]
+\caption{Selected intermediate values recorded in the cooler assessment.}
+\label{tab:case-evidence}
+\centering\small
+\begin{tabular}{@{}p{.23\textwidth}p{.37\textwidth}p{.33\textwidth}@{}}
+\toprule
+Signal & Recorded inputs & Meaning in this case\\
+\midrule
+Whole-idea novelty & Text component 0.4825, mean graph component 0.1619 & Both contribute to the 35.4-point novelty screen.\\
+Landscape room & 30 close hit instances, 0.467 active share, 0.50 ownership concentration & The density penalty reaches its cap.\\
+Claim breadth & Mean CPC depth 4.93, distinct-section ratio 0.0 & Most codes are specific and several concepts have shared sections.\\
+Timing & 2015--2026 publication years, 11-year span, 3.286 recent-to-old rate ratio & Recent documents and growth reduce the timing score.\\
+Technical depth & 66 words, zero detected entities and quantitative matches, richness 22.73 per 100 words & The recognized signals select the 0.40 coefficient.\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The largest contribution to the non-obviousness score in this run was from combination difficulty at 14.99 points, followed by cross-domain novelty at 12.56 points. Motivation and reconstruction contribute 10.00 and 7.50 points because they are neutral in fast mode. The final adjusted result is
+\[
+    50+0.40(39.37-50)=45.748,
+\]
+which appears as 45.7 on the interface. The important finding for the researcher is where the score came from. The result points toward inspecting the diagnostic heat-pulse feature and improving the description of the decision rule, dimensions, and measurements if those details are available.
+
+\section{Discussion and Limitations}
+\label{sec:discussion}
+The external comparison supports the use of dense text ranking for citation recovery in the sampled collection. The experiment uses existing patent-family text and citation labels. Performance can differ for short inventor descriptions or when retrieval is limited to publications that were publicly available before a filing decision. The sampled targets are enriched in known positives, and the reference labels represent observed citations. We prepared a date-filtered set of 60 short descriptions across six domains for independent review to test relevance under a closer approximation to the user task.
+
+The runtime experiment quantifies an implementation improvement for a fixed graph-enabled workload. Graph size, cache state, hardware, and model availability can change latency. The graph novelty proxy, classification choices, and current citation counts can also change the order and coverage of results. The accompanying local stage ablation reports the retrieval and latency outcomes for each graph configuration. Graph provenance and its usefulness to a researcher can be assessed by measuring time to a supporting passage, evidence correctness, and how often reviewers identify a defensible next comparison.
+
+The screening dimensions depend on the title-and-abstract search depth, the catalogue's metadata, and evidence quality. The landscape and timing dimensions describe observed retrieval neighborhoods through indirect proxies. Eligibility rules flag text and classification cues for manual review. Broad domain selection can produce guidance that requires pruning before it addresses the specific mechanism. The five-dimensional blend organizes evidence for researcher inspection. Calibration against independent expert assessments remains an open task.
+
+
+\subsection{Implications for Future Evaluation}
+The user-facing distinction between a publication and a mechanism explains why relevance labels should describe relationships to technical features. A near-duplicate patent can be less useful than a differently worded document that discloses the controlling feature. A binary citation label gives a practical external benchmark, while a separate review can distinguish irrelevant documents, adjacent components, and material disclosures of the mechanism. Blinding reviewers to system rank and discovery route makes those judgments less dependent on the retrieval method.
+
+Graph candidates can be evaluated at two points. Candidate recall at a fixed depth measures whether a relation adds useful material to the review set. Ranking metrics measure whether that material is surfaced early. This separation is important for a method that combines an exact semantic index with a structural novelty score. Preserving the candidate set and cosine order provides a control for isolating reranking effects. A provenance study could keep the entire result order fixed and vary which supporting graph paths the interface exposes.
+
+Runtime measurements would similarly benefit from a larger workload set. A useful replication would record cache state, seed depth, candidate and context counts, device and encoder revision, and the number of repeated runs. Procurement or scaling decisions need latency distributions and throughput across requests. The included before-and-after result supports the narrower causal claim that avoiding redundant encoding reduced the measured fixed-workload runtime while preserving the candidate order.
+
+\section{Conclusion}
+\label{sec:conclusion}
+The system connects short technical descriptions to patent evidence, concept-level screening, and a saved research record. In a shared external test collection, dense text retrieval recovered more known citation references than the lexical baseline. In a separate system experiment, embedding reuse and batching reduced the runtime of the complete graph-enabled retrieval workload while preserving the ranked results. The worked case shows how a researcher can use those system outputs to focus a follow-up comparison on a specific technical mechanism.
+
+\section*{Data and Code Availability}
+The supplementary archive provides run summaries, per-query rankings, the graph-stage ablation, and the public example. The external evaluation pins DAPFAM \cite{ayaou2026}. Corpus preparation and benchmark commands are documented in the source repository \cite{projectrepo}.
+
+
+\appendices
+\section{Benchmark Inputs and Reproduction}
+\label{app:benchmark}
+The evidence archive contains scripts, public query fixtures, and per-run outputs. Full-pipeline reproduction also needs the local MySQL catalogue, Neo4j projection, FAISS index and row mapping, and saved GraphSAGE weights. The external study uses the pinned title-and-abstract collection and the text encoder. The archived cooler output retains the exact input, search provenance, concept labels, screening components, and guidance needed to verify the worked assessment.
+
+For the external study, preserve the original 40-query pilot output so its query-family IDs can be excluded from the replication. Run the external benchmark with seed 20261124, a 64-query sample, and 1,200 background families. Verify that the disjoint query set and all target IDs match the saved run before comparing results. The raw outputs record Recall, reciprocal rank, and binary discounted cumulative gain at several depths. They also identify the dataset revision and hold the query and target representation fixed across rankers.
+
+For the fixed CPU workload, import the catalogue and graph, load the same model and index, and use the recorded public input and seed depth. Measure the baseline, the optimized cold cache, a repeated query in the same process, and a restart with the persistent cache already populated. Capture timing boundaries explicitly so that resource preload, external model calls, and persistence are accounted for separately. Compare the ordered result identifiers before interpreting latency differences. A run against a newer corpus or checkpoint serves as a new measurement with a new identity contract.
+
+\section{Blinded Relevance Review}
+\label{app:review}
+The short-description set samples 60 public source families, with ten inputs per represented domain. Each query restates a mechanism from a public source and removes identifying titles and publication numbers. The pool uses a fixed publication-date eligibility cutoff based on the earliest known publication of the source family in the local snapshot. It excludes that source family and exact text equivalents. It presents earlier candidates in a shuffled order with method names and ranks hidden.
+
+A reviewer assigns grade zero to unrelated material, one to a useful component or adjacent mechanism, and two to a material disclosure of the proposed mechanism. A grade of two calls for a supporting claim, passage, or figure. Uncertainty and ambiguous partial matches are retained as review notes. Expanding the pool with candidates reached through family and classification links allows reviewers to judge whether those routes expose useful material below the text shortlist. The method rankings and blinded labels should remain separate until the initial review is complete.
+
+A complete evaluation would use at least two independent judgments per reviewed item, record disagreement, and reconcile it under a documented rubric. Graded nDCG can then use the adjudicated evidence grades, while grade-two recall estimates coverage within the judged pool. This protocol connects the benchmark to the core use case of a new short description and identifies which measurements still depend on expert review.
+
+\section*{Acknowledgments}
+OpenAI Codex \cite{openaiCodex} assisted with drafting the abstract, Sections~\ref{sec:intro}--\ref{sec:conclusion}, and the appendices, and with preparing the workflow figure and benchmark analysis code. Reported measurements come from recorded runs.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\AuthorBiographies
+\EOD
+\end{document}

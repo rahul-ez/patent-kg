@@ -11,6 +11,7 @@ compete with the primary guide.
 | Accounts | [authentication.md](authentication.md) | Sign-in, secure sessions, per-user ownership, migration, and legacy-case assignment. |
 | Performance | [performance.md](performance.md) | Shared patent embeddings, cache boundaries/invalidation, timings, and repeatable benchmarks. |
 | Guides | [evaluation.md](guides/evaluation.md) | Evaluation-engine API and scoring details. |
+| Reports | [retrieval-validation.md](reports/retrieval-validation.md) | BM25, FAISS, graph expansion, GraphSAGE, and external DAPFAM comparisons. |
 | Guides | [legacy-streamlit.md](guides/legacy-streamlit.md) | Optional legacy Streamlit demo only. |
 | Reference | [knowledge-graph.md](reference/knowledge-graph.md) | Neo4j model, build process, and graph operations. |
 | Reference | [gnn.md](reference/gnn.md) | GraphSAGE and ranking notes. |

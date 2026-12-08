@@ -1,509 +1,290 @@
 # Graph-Enhanced Patent Intelligence Platform
 ## Project Technical Manual
 
-This technical reference covers the platform's database design and analysis
-components. For current setup instructions and verified implementation details,
-use [the README](../README.md), [architecture](architecture.md),
-[authentication](authentication.md), and [performance](performance.md).
-
----
+This manual describes the database design, research workflow, and operating boundaries of the application. Use the repository README for current setup and startup instructions. [Setup](../README.md) · [Architecture](architecture.md) · [Data flow diagrams](diagrams/data-flow.md)
 
 ## Table of Contents
+
 1. [Project Overview, Motivation & Industrial Scope](#1-project-overview-motivation--industrial-scope)
 2. [End-to-End System Pipeline Architecture](#2-end-to-end-system-pipeline-architecture)
 3. [Component Deep Dive](#3-component-deep-dive)
-   - 3.1. [Data Engineering & ETL Lineage](#31-data-engineering--etl-lineage)
-   - 3.2. [Hybrid NLP Processing Layer](#32-hybrid-nlp-processing-layer)
-   - 3.3. [Dense Semantic Retrieval (FAISS)](#33-dense-semantic-retrieval-faiss)
-   - 3.4. [Knowledge Graph Expansion (Neo4j)](#34-knowledge-graph-expansion-neo4j)
-   - 3.5. [Live Query-Time GNN Inference & Hybrid Re-Ranking](#35-live-query-time-gnn-inference--hybrid-re-ranking)
-   - 3.6. [Multi-Dimensional Patentability Evaluation Engine](#36-multi-dimensional-patentability-evaluation-engine)
-   - 3.7. [Deterministic Improvement Agent](#37-deterministic-improvement-agent)
-   - 3.8. [Frontend User Interface & Visualizations](#38-frontend-user-interface--visualizations)
 4. [Database Design and Implementation](#4-database-design-and-implementation)
 5. [Conceptual Data Modeling (ER/EER Design)](#5-conceptual-data-modeling-ereer-design)
-6. [Relational Model, Normalization & 3NF Proof](#6-relational-model-normalization--3nf-proof)
+6. [Relational Model, Normalization & 3NF](#6-relational-model-normalization--3nf)
 7. [Three-Schema Database Architecture](#7-three-schema-database-architecture)
 8. [Relational Algebra Formulations](#8-relational-algebra-formulations)
-9. [SQL Implementation Portfolio (DDL, Views, Complex Queries)](#9-sql-implementation-portfolio-ddl-views-complex-queries)
-10. [Database Security & Role-Based Access Control (RBAC)](#10-database-security--role-based-access-control-rbac)
+9. [SQL Implementation Portfolio](#9-sql-implementation-portfolio)
+10. [Database Security & Application Access Control](#10-database-security--application-access-control)
 11. [Transaction Processing, ACID & Concurrency Control](#11-transaction-processing-acid--concurrency-control)
-12. [Recent Trends (AI/ML/NLP) & Societal Concerns (Section 3 Indian Patent Act)](#12-recent-trends-aimlnlp--societal-concerns-section-3-indian-patent-act)
-13. [Deployment, Execution Runbook & Verification](#13-deployment-execution-runbook--verification)
+12. [AI Methods & Societal Considerations](#12-ai-methods--societal-considerations)
+13. [Execution Runbook & Verification](#13-execution-runbook--verification)
 14. [Technical Design Questions](#14-technical-design-questions)
-
----
 
 ## 1. Project Overview, Motivation & Industrial Scope
 
-### 1.1. Problem Statement
-Every year, over 3.4 million patent applications are filed globally. Conducting Prior Art Search, Freedom-to-Operate (FTO) analysis, and patentability evaluation are critical for R&D organizations, universities, startups, and patent attorneys. However, current patent research faces three massive roadblocks:
-1. **Semantic & Terminology Mismatch**: Patent drafters intentionally use broad, obfuscated, or legalistic jargon (e.g., describing a smartphone screen as a *"plurality of touch-sensitive visual output transducers"*) that defeats standard keyword searches.
-2. **International Citation Blind Spots**: Inventions filed in multiple global patent offices (USPTO, EPO, JPO, CNIPA, WIPO) have divergent texts, languages, and drafting styles. A text-only search completely misses structurally equivalent foreign family members.
-3. **Absence of Actionable Feasibility & Improvement Insights**: Legacy databases (Google Patents, Espacenet, Lens.org) merely list candidate documents. They do not calculate statutory patentability metrics (Novelty, Non-Obviousness, Landscape Crowding, Claim Breadth) or provide technical engineering pivots to help inventors design around existing patents.
+### 1.1. Problem statement
 
-### 1.2. The Solution: Graph-Enhanced Patent Intelligence Platform
-This project provides a full-stack, enterprise-grade AI decision-support platform. A user submits an invention idea; the platform cleans and semantically parses the idea, performs dense vector search over 215,000+ patents, expands the candidate set through an international Knowledge Graph, executes query-time Graph Neural Network (GraphSAGE) re-ranking, evaluates patentability across five statutory dimensions, and deterministically generates architectural improvement recommendations.
+Patent descriptions often express related mechanisms using different terminology. Text similarity helps identify candidate publications across wording differences. Family and classification links provide a separate signal for exploring what those candidates are related to. A researcher needs the publication IDs, source of each match, and evidence behind the ranking to interpret those signals.
 
----
+### 1.2. Platform scope
+
+A signed-in researcher submits an invention idea, retrieves related publications, inspects their graph connections, and can request a preliminary evaluation or design improvement guidance. Saved cases retain the input, settings, and output of individual runs. The catalog covers the available source exports. Evaluation scores and eligibility flags support research and review of the underlying evidence.
 
 ## 2. End-to-End System Pipeline Architecture
 
-The overall system architecture orchestrates relational storage, graph traversals, vector indexing, neural network inference, and LLM explanation into a unified workflow:
+1. The React application authenticates the researcher and submits the idea, semantic seed count, and graph ranking mode to FastAPI. References to private cases or runs are checked against the signed-in account.
+2. NLP produces a cleaned query, keywords, and entities through configured Gemini processing or a local fallback.
+3. The backend computes one private query vector and searches the FAISS index. It resolves candidate row positions to publication IDs and attaches canonical metadata.
+4. Neo4j expands the seeds through patent family links and shared Cooperative Patent Classification (CPC) codes. Added candidates receive semantic scores and provenance.
+5. When graph data and the compatible checkpoint are available, GraphSAGE scores the query subgraph. Retrieval groups identical publication texts while retaining the related legal publication IDs.
+6. The pipeline returns ranked results and a saving status. If saved, the run and its results are committed together.
+7. Evaluation and improvement are separate requests. They can use an owned saved run. Each has its own computation and saving status. Saved Cases reopens the stored responses without rerunning the models.
 
-```
-+--------------------------------------------------------------------------------------------------+
-|                                    React / Vite User Interface                                   |
-+--------------------------------------------------------------------------------------------------+
-          |  (Idea Text, top_k, gnn_mode)                             ^ (JSON Pipeline Results)
-          v                                                           |
-+--------------------------------------------------------------------------------------------------+
-|                                       FastAPI Backend Layer                                      |
-+--------------------------------------------------------------------------------------------------+
-  |
-  |-- Step 1: NLP Processing Layer (Google Gemini 2.5-flash with spaCy en_core_web_sm fallback)
-  |      --> Outputs clean_text, technical entities, ranked keywords
-  |
-  |-- Step 2: Dense Semantic Vector Retrieval (FAISS)
-  |      --> SentenceTransformer (PatentSBERTa 768-d / all-MiniLM-L6-v2 384-d)
-  |      --> L2-normalized inner product cosine similarity search over patents.index
-  |
-  |-- Step 3: Structural Knowledge Graph Expansion (Neo4j)
-  |      --> Explores Simple/Extended International Families & CPC Technology Siblings
-  |      --> Optimized Cypher query with global 100-patent candidate cap
-  |      --> Assigns provenance: "faiss" | "kg_family" | "kg_cpc"
-  |
-  |-- Step 4: Dynamic Query-Time GNN Inference (PyTorch Geometric GraphSAGE)
-  |      --> Dynamic PyG graph construction: 780-d node features (768 embedding + 12 metadata)
-  |      --> 3-layer residual GraphSAGE forward pass for novelty or graph similarity
-  |      --> Hybrid Re-ranking: 0.70 * semantic_score + 0.30 * graph_score
-  |
-  |-- Step 5: Patentability Evaluation Engine
-  |      --> Novelty (FAISS isolation + GNN novelty)
-  |      --> Non-Obviousness (8 sub-scorers including combination difficulty & cross-domain breadth)
-  |      --> Landscape Density & Assignee Concentration
-  |      --> Claim Breadth & Filing Timing
-  |      --> Section 3 Indian Patent Act Compliance & Technical Depth Damping
-  |
-  |-- Step 6: Deterministic Improvement Agent
-  |      --> Rule-based weakness detection (high overlap, crowded domain, low novelty)
-  |      --> Architectural strategy selection & Cross-Domain Opportunity Matrix
-  |      --> Gemini LLM strictly explains selections without hallucinations
-  |
-  v-- Step 7: Relational Case & Run Persistence (MySQL 8.4 via SQLAlchemy / PyMySQL)
-         --> Atomic ACID storage of Analysis Case, Run details, Ranked Hits, and Metric Scores
-```
-
----
+MySQL stores structured catalog and private research data. Neo4j and FAISS are derived from catalog data. The embedding cache is shared for public patent text only. [Data flow diagrams](diagrams/data-flow.md) · [Integration verification](reports/integration-verification.md)
 
 ## 3. Component Deep Dive
 
-### 3.1. Data Engineering & ETL Lineage
-The dataset encompasses six high-technology sectors sourced from Lens.org exports: **Artificial Intelligence (AI)**, **Automotive**, **Energy**, **Internet of Things (IoT)**, **Mechanical**, and **Medical**.
+### 3.1. Data engineering and ETL lineage
 
-```
-data/raw/*.csv (6 domain exports)
-     │
-     ▼ (backend/scripts/data/process_patents.py)
-data/processed/*.csv
-     ├── patents.csv               (58,428 unique patents with title, abstract, year, domain)
-     ├── assignees.csv             (71,088 mappings to corporate assignees)
-     ├── inventors.csv             (187,563 mappings to individual inventors)
-     ├── classifications.csv       (1,020,178 CPC classification code mappings)
-     ├── patent_families.csv       (1,433,689 international simple & extended family edges)
-     ├── citations_metadata.csv    (58,428 citation count statistics)
-     └── npl_metadata.csv          (334,566 non-patent literature / scientific papers)
-          │
-          ├──► bootstrap_mysql.py       ──► MySQL 3NF Relational Database
-          ├──► sync_mysql_to_neo4j.py   ──► Neo4j Graph Database (216k nodes, 2.67M edges)
-          └──► build_faiss_index.py     ──► FAISS Vector Store (patents.index, 768-d vectors)
+The source exports cover AI, Automotive, Energy, IoT, Mechanical, and Medical. Offline processing normalizes patent metadata and separates assignees, inventors, classification codes, families, citation counts, and literature references into importable data. MySQL preserves canonical publication IDs and the many-to-many memberships in the source domains.
+
+```text
+Source exports → normalized import data → MySQL catalog
+                                             ├─→ Neo4j projection
+                                             └─→ retrieval export → FAISS + publication mapping
 ```
 
-### 3.2. Hybrid NLP Processing Layer (`backend/src/nlp/`)
-- **Preprocessing**: Cleans input text, handles casing, strips noise, and normalizes legal patent boilerplate.
-- **LLM Entity & Keyword Extraction**: Calls Gemini 2.5 (`google.genai` SDK) using structured prompt templates to extract clean core technical text, key domain entities (algorithms, hardware components, biochemical targets), and 3 to 6 normalized keywords.
-- **Output Validation & spaCy Fallback**: Validates the JSON schema of the LLM response. If the API key is missing or validation fails, it seamlessly switches to a local spaCy (`en_core_web_sm`) pipeline for part-of-speech tagging and noun-phrase extraction.
-- **Corpus-Query Symmetry**: Guarantees that query strings embedded by SentenceTransformer match the exact indexing strategy used during corpus ingestion (`title + ". " + abstract`).
+The October 2026 verification recorded **58,428 canonical publications**, **58,428 Neo4j Patent nodes**, and **zero stub Patent nodes**. The loaded index contained **36,353 distinct text inputs**. Several publications can share indexed text while retaining their individual IDs and graph links. The projection verification recorded 749,202 CPC assignment links and 277,934 literature citation links. These counts describe the verified dataset. [Migration verification](reports/database-migration-status.md#verified-source-and-projection-counts) · [Index and benchmark figures](reports/performance-verification.md#controlled-beforeafter-measurement)
 
-### 3.3. Dense Semantic Retrieval (FAISS) (`backend/src/integration/pipeline.py`)
-- Employs **PatentSBERTa** (`AI-Growth-Lab/PatentSBERTa`), a 768-dimensional transformer fine-tuned on patent claims and technical disclosures.
-- Normalizes all vectors using L2 normalization (`faiss.normalize_L2`), enabling inner-product (`IndexFlatIP`) to compute exact **Cosine Similarity**:
-  $$\text{Cosine Similarity}(u, v) = \frac{u \cdot v}{\|u\|_2 \|v\|_2} = u_{\text{norm}} \cdot v_{\text{norm}}$$
-- Sub-millisecond retrieval of the top-$k$ nearest neighbors across 58,428 core patents.
+### 3.2. Hybrid NLP processing
 
-### 3.4. Knowledge Graph Expansion (Neo4j) (`backend/src/kg/`)
-- The Neo4j graph contains **215,985 Patent nodes** (58,428 core patents + 157,557 international stub patents representing European, Japanese, and PCT filings of the same inventions) and **2.67 million edges**.
-- **Edge Types**:
-  - `(:Company)-[:OWNS]->(:Patent)`
-  - `(:Inventor)-[:INVENTED]->(:Patent)`
-  - `(:Patent)-[:HAS_CPC]->(:CPCCode)`
-  - `(:Patent)-[:SIMPLE_FAMILY_MEMBER]->(:Patent)`
-  - `(:Patent)-[:EXTENDED_FAMILY_MEMBER]->(:Patent)`
-  - `(:Patent)-[:CITES_PAPER]->(:Paper)`
-- **Expansion Logic**: When FAISS retrieves candidate patents, Neo4j is queried to retrieve their international family members and sibling patents in the same CPC technology groups.
-- **Query Optimization**: Traversal is executed in Cypher with a **global 100-patent cap** sliced directly within Neo4j, reducing query latency by over 13x. Newly discovered patents are embedded on the fly and given a `semantic_score`.
+The production NLP path requests structured cleaned text, keywords, and entities from Gemini 2.5 Flash when configured. The local spaCy path supports processing when Gemini is unavailable or its response cannot be used. The response records which source was used. The cleaned idea is the query input. Catalog vectors use the indexed patent text preparation, based on the title and abstract. The query encoder must match the encoder and dimensions of the loaded index. [NLP code](../backend/src/nlp/) · [Retrieval pipeline](../backend/src/integration/pipeline.py)
 
-### 3.5. Live Query-Time GNN Inference & Hybrid Re-Ranking (`backend/src/gnn/`)
-Unlike static systems that pre-compute node scores, this platform constructs a dynamic PyTorch Geometric (PyG) graph at query time:
-- **Node Feature Vector (780 dimensions)**:
-  - 768 dimensions: SBERTa semantic text embedding.
-  - 12 dimensions: One-hot encoded metadata (Jurisdictions: `EP`, `US`, `WO`; Domains: `AI`, `Automotive`, `Energy`, `IoT`, `Mechanical`, `Medical`).
-- **Model Architecture (`PatentGraphSAGE`)**:
-  - 3-layer `SAGEConv` with residual skip connections to eliminate graph oversmoothing.
-  - Layer dimensions: $780 \to 128 \to 64 \to 32$.
-- **Operational Modes**:
-  - `novelty`: Scores structural isolation based on recency, low citation crowding, and compact family size:
-    $$\text{Target Novelty} = 0.30 \times \text{Recency} + 0.40 \times (1 - \log(\text{Citations})) + 0.30 \times (1 - \log(\text{Family Size}))$$
-  - `graph_sim`: Computes live structural cosine similarity between GraphSAGE node embeddings.
-- **Hybrid Re-ranking Formula**:
-  $$\text{Combined Score} = 0.70 \times \text{semantic\_score} + 0.30 \times \text{graph\_score}$$
-  Tracks rank delta ($\Delta \text{rank}$) showing positions gained or lost due to graph structural insights.
+### 3.3. Dense semantic retrieval
 
-### 3.6. Multi-Dimensional Patentability Evaluation Engine (`backend/src/evaluation/`)
-Evaluates an invention across five statutory dimensions using 14 sub-scorers:
-1. **Novelty Score**: Weighted blend of FAISS semantic isolation (60%) and GNN structural novelty (40%).
-2. **Non-Obviousness (Inventive Step)**:
-   - *Combination Difficulty*: Tree distance between CPC codes and shortest path distance in Neo4j.
-   - *Motivation to Combine*: Cross-citation density between candidate clusters.
-   - *Cross-Domain Novelty*: Spread of concepts across distinct CPC sections (A through H).
-   - *Solution Reconstruction*: LLM test assessing whether prior art readily suggests the claimed combination.
-   - *Citation Isolation, Long-Felt Need, Teaching Away, and Unexpected Effects*.
-3. **Landscape Crowding**: Assignee concentration (Herfindahl-Hirschman Index proxy) and active filing density.
-4. **Claim Breadth**: Hierarchical depth and uniqueness of CPC codes.
-5. **Technology Timing**: Recency and velocity of prior filings.
-- **Section 3 of the Indian Patent Act**: Rule-based screening flagging non-patentable subject matter:
-  - *Section 3(d)*: New use of known substance without enhanced therapeutic efficacy.
-  - *Section 3(i)*: Medical diagnostic methods on human bodies.
-  - *Section 3(k)*: Mathematical methods, business methods, or computer programs *per se*.
-- **Technical Depth Damping**: Multiplier that dampens scores if the input text is too brief or lacks specific technical mechanisms.
+The verified index uses PatentSBERTa with 768-dimensional vectors. FAISS searches normalized vectors by inner product, which is equivalent to cosine similarity for unit vectors. `top_k` controls the number of semantic seeds and the later graph expansion can add more candidates. The response distinguishes `faiss`, `kg_family`, and `kg_cpc` origins.
 
-### 3.7. Deterministic Improvement Agent (`backend/src/improvement/`)
-- Operates on a **deterministic-first** principle to eliminate hallucination risks in legal/technical recommendations.
-- Compares pipeline scores against centralized thresholds (`SEMANTIC_THRESHOLD = 0.70`, `GRAPH_THRESHOLD = 0.75`, `LANDSCAPE_THRESHOLD = 0.50`).
-- Diagnoses specific weaknesses: `high_semantic_overlap`, `high_graph_overlap`, `crowded_domain`, `low_novelty`.
-- Maps weaknesses to domain-specific architectural strategies (e.g., edge quantization for AI, ultra-low power wake-up for IoT, differential capacitive sensing for Medical).
-- Identifies **Cross-Domain Technology Crossovers** using a pre-defined opportunity matrix (e.g., integrating automotive CAN bus protocols into medical robotics).
-- Uses Gemini strictly to draft natural language explanations for the deterministically chosen strategies.
+A shared public-patent vector resolver reuses compatible FAISS vectors when the input text matches exactly. It batches missing text encodings in groups of up to 32 and can retain public vectors in a bounded memory cache and local SQLite cache. Cache validity depends on the input text and the encoder/index revision. Query embeddings and case results remain outside the shared vector cache. Stage timings measure pipeline work separately from HTTP handling and persistence. [Performance and invalidation](performance.md)
 
-### 3.8. Frontend User Interface & Visualizations (`frontend/src/`)
-Built with React 18, Vite, TypeScript, Tailwind CSS, React Flow, and Zustand:
-- **Idea Input Page (`/analyze`)**: Clean input form for idea text, top-k slider, and GNN mode selection.
-- **Pipeline Progress Page (`/pipeline`)**: Step-by-step visual animation tracking execution stages.
-- **NLP Results Page (`/results/nlp`)**: Displays cleaned text, extracted entities, and technical keywords.
-- **Patent Retrieval Page (`/results/patents`)**: Interactive table showing ranked hits, provenance badges (`faiss`, `kg_family`, `kg_cpc`), semantic scores, and rank change deltas.
-- **Knowledge Graph Visualization (`/results/graph`)**: Powered by **React Flow**, rendering interactive node-link diagrams of patents, assignees, inventors, and CPC codes.
-- **GNN Analysis Page (`/results/gnn`)**: Visual bar charts and interactive sliders allowing real-time adjustment of semantic vs. graph blend weights in the browser.
-- **Evaluation Dashboard (`/results/evaluation`)**: Interactive radar chart covering all 5 patentability dimensions, Indian Section 3 risk flags, and confidence-dampened verdicts.
-- **Improvement Agent Page (`/results/improvements`)**: Displays diagnosed weaknesses, prioritized architectural strategies, and cross-domain pivot recommendations.
-- **Case History Page (`/results/cases`)**: Persistent case management interface backed directly by MySQL.
+### 3.4. Knowledge graph expansion
 
----
+The projection includes Patent, Domain, Company, Inventor, CPCCode, and Paper nodes. Relationships include `IN_DOMAIN`, `OWNS`, `INVENTED`, `HAS_CPC`, `CITES_PAPER`, `SIMPLE_FAMILY_MEMBER`, and `EXTENDED_FAMILY_MEMBER`. Family expansion and CPC sibling expansion are separate. The expander applies a per-code limit and caps the deduplicated CPC sibling list at 100 across the query. If the graph connection fails, the pipeline can still return the semantic matches with its graph status. Fetching graph slices for display is read-only. [Projection code](../backend/scripts/database/sync_mysql_to_neo4j.py) · [Expander](../backend/src/kg/expander.py) · [Graph API](../backend/api/routers/kg.py)
+
+### 3.5. Query-time GraphSAGE and hybrid ranking
+
+The pipeline builds a PyTorch Geometric subgraph from the candidates and selected neighbors. With the 768-dimensional index, a node has 780 features. The added features are three log-transformed counts for outgoing citations, incoming citations, and family size, three jurisdiction indicators, and six domain indicators. The default checkpoint architecture projects 780 inputs to 256 features, then uses three GraphSAGE layers with widths 128, 64, and 32. The model includes a residual connection and a novelty prediction head.
+
+The `novelty` mode uses the model's structural novelty prediction. The `graph_sim` mode uses learned graph similarity. The default blend is `0.70 × semantic_score + 0.30 × graph_score` when graph scoring succeeds. The API can return semantic ordering when the graph scoring step is skipped or fails. Graph scores depend on the candidate subgraph. [Model](../backend/src/gnn/model.py) · [Graph features](../backend/src/gnn/graph_builder.py) · [Scoring](../backend/src/gnn/scorer.py)
+
+### 3.6. Patentability evaluation engine
+
+The evaluator measures five screening dimensions and publishes the scores and weights used to construct its verdict.
+
+| Dimension | Weight | Signals used by the evaluator |
+| --- | ---: | --- |
+| Novelty | 30% | Semantic distance from retrieved prior art, with structural novelty when applicable. |
+| Non-obviousness | 35% | Evidence such as classification distance, citation isolation, and concept-combination signals. |
+| Landscape | 15% | Citation density, active status, and assignee concentration. |
+| Claim breadth | 10% | CPC depth and the dispersion of classifications as proxies. |
+| Timing | 10% | Publication years and recency signals. |
+
+When numerical structural novelty scores are available, the novelty calculation blends semantic novelty at 60% with structural novelty at 40%. Otherwise it uses semantic novelty alone. The overall weighted score is pulled toward 50 as the technical-depth confidence falls. The rule-based India eligibility flags are returned separately from the numerical score. Fast mode skips selected Gemini-heavy sub-scorers. [Evaluation engine](../backend/src/evaluation/patentability_engine.py) · [Novelty scorer](../backend/src/evaluation/novelty_scorer.py)
+
+### 3.7. Improvement agent
+
+The improvement agent diagnoses weaknesses from the analysis and selects technical strategies from rules and a domain opportunity matrix. Gemini can explain these strategies in natural language. The application also has deterministic fallback guidance. Suggestions should be inspected alongside the overlaps, evidence, and practical engineering constraints. The frontend renders recommendation Markdown as formatted headings, paragraphs, and lists. [Agent](../backend/src/improvement/agent.py) · [Explanation generator](../backend/src/improvement/generator.py) · [Recommendations page](../frontend/src/pages/ImprovementAgentPage.tsx)
+
+### 3.8. Frontend and visualizations
+
+The frontend uses React 19, Vite 8, TypeScript, Tailwind CSS, React Flow, and Zustand, with the declared versions resolved through the lockfile. The application routes below are implemented in the React router.
+
+| Route | Purpose |
+| --- | --- |
+| `/signup`, `/login` | Account registration and sign-in. |
+| `/analyze`, `/pipeline` | Idea entry and progress while submitting analysis. |
+| `/results/nlp`, `/results/patents` | Processed query and related publications, with provenance and available scores. |
+| `/results/graph`, `/results/gnn` | Interactive graph slices and the effect of ranking weights. |
+| `/results/evaluation`, `/results/improvements` | On-demand screening and design guidance. |
+| `/results/cases` | Case list and restoration of owned runs. |
+
+[Frontend package manifest](../frontend/package.json) · [Routes](../frontend/src/App.tsx)
 
 ## 4. Database Design and Implementation
 
-The table below connects database engineering responsibilities to the repository:
+| Storage | Responsibility |
+| --- | --- |
+| MySQL 8.4 and InnoDB | Authoritative patent catalog, application accounts, sessions, research cases, runs, and snapshots. Primary and foreign keys enforce relationships. |
+| Neo4j | Derived public property graph for candidate expansion and graph exploration. The Compose file specifies a Community image. |
+| FAISS | Derived semantic index and vector-position-to-publication mapping. |
+| In-memory and SQLite embedding cache | Disposable optimization for reusable public patent vectors. |
 
-| Engineering Responsibility | Implementation in Platform | Codebase Reference |
-|---|---|---|
-| **Domain Knowledge & Data Requirements** | Complete patent analytics domain model covering patents, assignees, inventors, CPC codes, families, citations, cases, runs, and metric audits. | • [`docs/database/README.md`](./database/README.md)<br>• [`docs/reference/knowledge-graph.md`](./reference/knowledge-graph.md) |
-| **Integrated Database Solution (SQL + NoSQL)** | **Multi-Model Polyglot Architecture**:<br>• **SQL**: MySQL 8.4 (3NF source of truth).<br>• **NoSQL**: Neo4j 5.x (Graph traversal) & FAISS (Vector store). | • [`docker-compose.yml`](../docker-compose.yml)<br>• [`backend/scripts/database/sync_mysql_to_neo4j.py`](../backend/scripts/database/sync_mysql_to_neo4j.py) |
-| **Normalization up to 3NF** | Complete mathematical proof demonstrating 1NF, 2NF, and 3NF compliance. Decomposition of multi-valued attributes and removal of transitive dependencies. | • [`docs/database/normalization.md`](./database/normalization.md)<br>• [`database/sql/01_schema.sql`](../database/sql/01_schema.sql) |
-| **Database Security (RBAC)** | Role-Based Access Control enforcing Least Privilege across `admin`, `app_user`, and `report_reader` accounts with restricted `GRANT` statements. | • [`database/sql/03_roles.sql`](../database/sql/03_roles.sql) |
-| **Documentation & Technical Report** | Full ER diagrams (SVG and Mermaid), normalization proofs, SQL query portfolio, and system execution runbooks. | • [`docs/database/er-model.svg`](./database/er-model.svg)<br>• [`docs/architecture.md`](./architecture.md) |
-| **Recent Trends (AI / ML / NLP)** | Integration of Google Gemini 2.5, spaCy, PatentSBERTa embeddings, and PyTorch Geometric GraphSAGE Neural Networks. | • [`backend/src/nlp/`](../backend/src/nlp/)<br>• [`backend/src/gnn/`](../backend/src/gnn/) |
-| **Societal Concerns Addressed** | Democratizing patent search for independent inventors and automated compliance screening under **Section 3 of the Indian Patent Act**. | • [`backend/src/evaluation/india_eligibility.py`](../backend/src/evaluation/india_eligibility.py) |
-| **Frontend & Dynamic Database Programming** | React 18 / Vite frontend communicating via FastAPI with SQLAlchemy ORM and parameterized PyMySQL dynamic SQL. | • [`frontend/src/`](../frontend/src/)<br>• [`backend/src/persistence/`](../backend/src/persistence/) |
-
----
+The base schema and authentication migration define **23 tables, 101 columns, and 23 foreign keys**. The runtime uses SQLAlchemy sessions with parameterized SQL. Rebuilding the public graph or index is an offline operation independent of private case persistence. [Database guide](database/README.md) · [Base schema](../database/sql/01_schema.sql) · [Authentication schema](../database/sql/05_auth.sql) · [Compose configuration](../docker-compose.yml)
 
 ## 5. Conceptual Data Modeling (ER/EER Design)
 
-### 5.1. Entity Classifications
-1. **Strong Entities**:
-   - `DOMAINS` (`domain_id`, name)
-   - `PATENTS` (`patent_id`, title, abstract, publication_year, legal_status, cited_by_patent_count, url, domain_id)
-   - `ASSIGNEES` (`assignee_id`, name)
-   - `INVENTORS` (`inventor_id`, name)
-   - `CPC_CODES` (`cpc_code`, section, description)
-   - `NPL_REFERENCES` (`npl_id`, citation, normalized_key)
-   - `APP_USERS` (`user_id`, email, display_name, is_active)
-   - `ROLES` (`role_id`, name)
-   - `ANALYSIS_CASES` (`case_id`, owner_user_id, title, idea_text, status)
-2. **Weak / Associative Entities**:
-   - `ANALYSIS_RUNS` (identifying relationship with `ANALYSIS_CASES`)
-   - `RUN_PATENT_RESULTS` (associative junction between `ANALYSIS_RUNS` and `PATENTS`)
-   - `EVALUATION_METRICS` (1:1 dependent entity on `ANALYSIS_RUNS`)
-   - `IMPROVEMENT_RECOMMENDATIONS` (1:N dependent entity on `ANALYSIS_RUNS`)
-   - `CITATION_SNAPSHOTS` (historical temporal entity dependent on `PATENTS`)
-   - `PATENT_ASSIGNEES`, `PATENT_INVENTORS`, `PATENT_CPC_CODES`, `PATENT_FAMILIES`, `PATENT_NPL_REFERENCES`
+### 5.1. Entities and associations
 
-### 5.2. Cardinality & Relationship Constraints
-- `PATENTS` to `ASSIGNEES`: Many-to-Many ($M:N$) via `PATENT_ASSIGNEES`.
-- `PATENTS` to `INVENTORS`: Many-to-Many ($M:N$) via `PATENT_INVENTORS`.
-- `PATENTS` to `CPC_CODES`: Many-to-Many ($M:N$) via `PATENT_CPC_CODES`.
-- `PATENTS` to `PATENTS` (Families): Recursive Many-to-Many ($M:N$) via `PATENT_FAMILIES`.
-- `ANALYSIS_CASES` to `ANALYSIS_RUNS`: One-to-Many ($1:N$). Total participation of `ANALYSIS_RUNS`.
-- `ANALYSIS_RUNS` to `EVALUATION_METRICS`: One-to-One ($1:1$). Mandatory participation on completed runs.
+The patent catalog includes independently identified publications, domains, assignees, inventors, CPC codes, literature references, and dated citation snapshots. Junction relations hold the many-to-many associations. Patent families connect two publications through a typed relationship.
 
-### 5.3. Entity-Relationship Diagram (Mermaid)
+The research model includes accounts, roles, cases, analysis runs, evaluations, and recommendations. A run belongs to a case and has its own primary key. Evaluations and recommendations are existence-dependent on a run and have their own primary keys. Run-to-patent results use a composite key made up of the parent IDs. Sessions and throttle windows are operational authentication records.
 
-```mermaid
-erDiagram
-    DOMAINS ||--o{ PATENTS : classifies
-    PATENTS ||--o{ PATENT_ASSIGNEES : has
-    ASSIGNEES ||--o{ PATENT_ASSIGNEES : owns
-    PATENTS ||--o{ PATENT_INVENTORS : has
-    INVENTORS ||--o{ PATENT_INVENTORS : creates
-    PATENTS ||--o{ PATENT_CPC_CODES : classified_as
-    CPC_CODES ||--o{ PATENT_CPC_CODES : labels
-    PATENTS ||--o{ PATENT_FAMILIES : relates
-    PATENTS ||--o{ CITATION_SNAPSHOTS : tracks
-    APP_USERS ||--o{ ANALYSIS_CASES : creates
-    APP_USERS ||--o{ USER_ROLES : assigned
-    ROLES ||--o{ USER_ROLES : defines
-    ANALYSIS_CASES ||--o{ ANALYSIS_RUNS : contains
-    ANALYSIS_RUNS ||--o{ RUN_PATENT_RESULTS : stores
-    PATENTS ||--o{ RUN_PATENT_RESULTS : appears_in
-    ANALYSIS_RUNS ||--|| EVALUATION_METRICS : receives
-    ANALYSIS_RUNS ||--o{ IMPROVEMENT_RECOMMENDATIONS : produces
-```
+### 5.2. Cardinality and participation
 
----
+| Relationship | Implemented constraint |
+| --- | --- |
+| Patent to preferred domain | A patent references zero or one preferred domain. A domain can be preferred by many patents. |
+| Patent to full domain memberships | Many-to-many through `patent_domains`. |
+| Patent to assignee, inventor, CPC code, or literature reference | Many-to-many through the corresponding junction. |
+| Patent to citation snapshot | Each snapshot references one patent. One patent may have multiple dated observations. |
+| User to case | A case has at most one owner in the schema. New private cases receive the current user's ID. Ownerless legacy cases can exist. |
+| Case to run | Each run belongs to one case. A case can contain zero or more runs. |
+| Run to patent | Many-to-many through `run_patent_results`. Relationship attributes include rank, source, and scores. |
+| Run to evaluation | Zero or one evaluation per run, enforced by a unique run foreign key. |
+| Run to recommendation | Zero or more recommendations per run. Their positions are unique within the run. |
+| User to role or session | Roles use a many-to-many junction. A session references exactly one account. |
 
-## 6. Relational Model, Normalization & 3NF Proof
+### 5.3. ER diagrams and relational mapping
 
-### 6.1. Functional Dependencies ($\text{FDs}$)
-- $\text{FD}_1$: $\text{patent\_id} \rightarrow \text{title}, \text{abstract}, \text{publication\_year}, \text{legal\_status}, \text{cited\_by\_patent\_count}, \text{url}, \text{domain\_id}$
-- $\text{FD}_2$: $\text{domain\_id} \rightarrow \text{name}$
-- $\text{FD}_3$: $\text{assignee\_id} \rightarrow \text{name}$
-- $\text{FD}_4$: $\text{inventor\_id} \rightarrow \text{name}$
-- $\text{FD}_5$: $\text{cpc\_code} \rightarrow \text{section}, \text{description}$
-- $\text{FD}_6$: $\text{case\_id} \rightarrow \text{owner\_user\_id}, \text{title}, \text{idea\_text}, \text{status}, \text{created\_at}$
-- $\text{FD}_7$: $\text{run\_id} \rightarrow \text{case\_id}, \text{query\_id}, \text{gnn\_mode}, \text{top\_k}, \text{run\_status}, \text{started\_at}$
-- $\text{FD}_8$: $(\text{run\_id}, \text{patent\_id}) \rightarrow \text{rank\_position}, \text{source}, \text{expansion\_type}, \text{semantic\_score}, \text{graph\_score}, \text{combined\_score}, \text{novelty\_score}$
+The Chen sheets show the catalog and analysis relationships. The full relational mapping includes the junction and authentication relations, the keys, and their references. [Diagram downloads and mapping](database/README.md) · [Full schema model](database/er-model.mmd)
 
-### 6.2. Mathematical Proof of Normal Forms
+## 6. Relational Model, Normalization & 3NF
 
-#### 1. First Normal Form (1NF)
-- **Criterion**: Every attribute contains only atomic (indivisible) values; no multivalued attributes or repeating groups.
-- **Raw Export Violation**: In source exports, inventors, assignees, and classifications exist as delimited strings (e.g., `"G06N 3/08; G06F 18/24"`).
-- **Resolution**: Decomposed into separate associative tables (`PATENT_CPC_CODES`, `PATENT_ASSIGNEES`, `PATENT_INVENTORS`) where every cell holds exactly one atomic value. All tables have explicit primary keys.
+### 6.1. Representative functional dependencies
 
-#### 2. Second Normal Form (2NF)
-- **Criterion**: Must be in 1NF and contain **no partial dependencies** (no non-prime attribute may depend on a proper subset of any composite candidate key).
-- **Validation**:
-  - In `RUN_PATENT_RESULTS`, the candidate key is composite: $(\text{run\_id}, \text{patent\_id})$. The non-prime attributes (`semantic_score`, `graph_score`, `rank_position`) depend on both the patent and the specific run in which it was retrieved. Neither $\text{run\_id}$ nor $\text{patent\_id}$ alone can determine the score.
-  - In `PATENT_CPC_CODES(patent_id, cpc_code)`, there are no non-prime attributes.
-  - Therefore, all relations satisfy 2NF.
+| Determinant | Dependent data |
+| --- | --- |
+| `patent_id` | Title, abstract, publication metadata, and preferred domain ID. |
+| `domain_id` | Domain name. |
+| `assignee_id`, `inventor_id` | The name in the corresponding entity relation. |
+| `cpc_code` | Classification section and description. |
+| `case_id` | Owner reference, title, draft idea, status, and timestamps. |
+| `run_id` | Parent case, query identifier, captured idea, settings, state, timestamps, and stored response. |
+| `(run_id, patent_id)` | Rank, source, and scoring attributes for the returned publication. |
+| `(patent_id, observed_on)` | Citation count for that observation. |
+| `token_hash` | The session's user and timestamps. |
 
-#### 3. Third Normal Form (3NF)
-- **Criterion**: Must be in 2NF and contain **no transitive dependencies** (for every non-trivial functional dependency $X \rightarrow Y$, either $X$ is a superkey or $Y$ is a prime attribute).
-- **Validation**:
-  - In unnormalized patents, storing domain name alongside `domain_id` creates a transitive dependency: $\text{patent\_id} \rightarrow \text{domain\_id} \rightarrow \text{name}$. We decomposed this by creating the independent `DOMAINS` table.
-  - In `PATENTS`, all descriptive attributes depend strictly and directly on the primary key `patent_id`.
-  - In `CPC_CODES`, technology descriptions depend directly on `cpc_code`.
-  - Therefore, the schema is strictly in **3NF**.
+`(run_id, rank_position)` is an alternate key for ranked results. `query_id` can recur because distinct runs can evaluate the same query.
 
-#### 4. Boyce-Codd Normal Form (BCNF)
-- For every functional dependency $X \rightarrow Y$, the determinant $X$ is a superkey. In all decomposed relations, determinants (`patent_id`, `assignee_id`, `cpc_code`, `case_id`, `run_id`) are candidate keys. Thus, the schema satisfies BCNF.
+### 6.2. Normalization through 3NF
 
----
+- **1NF.** Expand repeating assignees, inventors, CPC codes, and other associations into atomic values stored in separate rows. A patent with three assignees has a patent entity row and three patent-assignee junction rows.
+- **2NF.** Move facts that depend on part of a composite key into the entity relation for that key. An assignee name depends on `assignee_id`, so it is held in `assignees`. Rank and scores in `run_patent_results` depend on the whole run/publication pair.
+- **3NF.** Separate non-key determinants from the data they determine. A patent identifies a preferred domain ID and that domain identifies a name. The schema stores the name in `domains` and references the domain by ID. Similarly, a run refers to its case, and the case stores the owner reference.
+
+The normalized catalog and case facts support joins and constraints. The system intentionally keeps JSON response snapshots and a record of the idea text at the time of a run so the UI can restore a prior analysis. These payloads can repeat facts from structured columns. The examples demonstrate normal forms for the structured facts under the stated dependencies. [Base schema](../database/sql/01_schema.sql)
 
 ## 7. Three-Schema Database Architecture
 
-The platform strictly exemplifies the **ANSI/SPARC Three-Schema Architecture**:
+| Level | Implementation example |
+| --- | --- |
+| External | React screens, API response schemas, and views such as `vw_patent_retrieval`. |
+| Conceptual | The entity and relationship definitions, implemented as catalog and research tables with keys and constraints. |
+| Internal | InnoDB table organization, primary and secondary indexes, and storage and transaction settings. |
 
-```
-[ External Level ]   React Frontend Pages   |  Reporting Views (vw_run_comprehensive_summary)
-                                       |
-                           (Logical Data Independence)
-                                       v
-[ Conceptual Level ] Canonical 3NF Relational Schema (patents, assignees, cases, runs)
-                                       |
-                          (Physical Data Independence)
-                                       v
-[ Internal Level ]   InnoDB B+ Tree Indexes | Foreign Keys | Disk Files | FAISS Vectors
-```
-
-- **Logical Data Independence**: Adding new evaluation metrics or expanding reporting views does not require changing the underlying conceptual table structures or existing application queries.
-- **Physical Data Independence**: Creating secondary indexes (e.g., `ix_patent_year_domain`) or altering InnoDB buffer pool sizes does not break the conceptual schema or application code.
-
----
+A secondary index can change query access paths while leaving the published data model intact. Neo4j and FAISS are separate derived representations fed by the same catalog. [Relational schema](../database/sql/01_schema.sql) · [Reporting views](../database/sql/02_reporting_views.sql)
 
 ## 8. Relational Algebra Formulations
 
-The core queries in this platform are formally expressed in Relational Algebra:
+Write σ for selection, π for projection, ⋈ for join, γ for grouping with aggregation, and ÷ for division.
 
-### 1. Selection & Projection ($\sigma, \pi$)
-Retrieve patent IDs, titles, and publication years in the 'AI' domain published from 2021 onwards:
-$$\pi_{\text{patent\_id, title, publication\_year}} \left( \sigma_{\text{DOMAINS.name} = \text{'AI'} \land \text{publication\_year} \ge 2021} (\text{PATENTS} \bowtie_{\text{PATENTS.domain\_id} = \text{DOMAINS.domain\_id}} \text{DOMAINS}) \right)$$
+- **Selection and projection (Q1).** Join Patents to Domains by preferred domain ID. Select preferred domain AI and publication year ≥ 2020, then project the publication ID, title, and year.
+- **Join and aggregation (Q2).** Join Assignees with PatentAssignees, group by assignee, count linked publications, and select groups with a count of at least ten.
+- **Division (Q5).** Build the distinct pairs AssigneeSections(assignee_id, section) by joining the assignee and CPC associations through publications. Divide by TargetSections(section), where the requested set is A, G, and H. The SQL equivalent filters to those sections and applies `HAVING COUNT(DISTINCT c.section) = 3` after grouping by assignee.
 
-### 2. Natural Join & Aggregation ($\bowtie, \gamma$)
-Calculate the total number of patents owned by each corporate assignee:
-$$\gamma_{\text{assignee\_id, name}; \text{COUNT}(\text{patent\_id}) \to \text{total\_patents}} (\text{ASSIGNEES} \bowtie \text{PATENT\_ASSIGNEES})$$
+The corresponding algebra expressions use the joins and groupings described above.
 
-### 3. Relational Division ($\div$)
-Find assignees that hold patents across **all** designated CPC sections (e.g., sections $\{'G', 'H', 'Y'\}$):
-$$\text{AssigneeSections}(\text{assignee\_id}, \text{section}) \div \text{TargetSections}(\text{section})$$
-Implemented in SQL query $Q_5$ using `GROUP BY` and `HAVING COUNT(DISTINCT ...)`:
-```sql
-SELECT a.assignee_id, a.name
-FROM assignees a
-JOIN patent_assignees pa ON a.assignee_id = pa.assignee_id
-JOIN patent_cpc_codes pc ON pa.patent_id = pc.patent_id
-JOIN cpc_codes c ON pc.cpc_code = c.cpc_code
-WHERE c.section IN ('G', 'H', 'Y')
-GROUP BY a.assignee_id, a.name
-HAVING COUNT(DISTINCT c.section) = 3;
+```text
+Q1  π[patent_id, title, publication_year](
+        σ[name = 'AI' AND publication_year ≥ 2020](Patents ⋈[domain_id] Domains))
+
+Q2  σ[patent_count ≥ 10](
+        γ[assignee_id, name | COUNT(patent_id) → patent_count](
+            Assignees ⋈[assignee_id] PatentAssignees))
+
+Q5  AssigneeSections(assignee_id, section) ÷ TargetSections(section)
 ```
 
----
+[Query portfolio](../database/sql/04_query_portfolio.sql)
 
-## 9. SQL Implementation Portfolio (DDL, Views, Complex Queries)
+## 9. SQL Implementation Portfolio
 
-The complete SQL scripts live in [`database/sql/`](../database/sql/):
+### 9.1. DDL and integrity
 
-### 9.1. DDL & Integrity Constraints ([`01_schema.sql`](../database/sql/01_schema.sql))
-- Primary Keys and Foreign Keys with `ON DELETE CASCADE` and `ON DELETE SET NULL`.
-- `CHECK` Constraints:
-  - `ck_patent_year`: `CHECK (publication_year IS NULL OR publication_year BETWEEN 1800 AND 2200)`
-  - `ck_patent_citations`: `CHECK (cited_by_patent_count >= 0)`
-  - `ck_run_top_k`: `CHECK (top_k BETWEEN 1 AND 100)`
-  - `ck_family_distinct`: `CHECK (patent_id <> related_patent_id)`
-  - `ck_run_rank`: `CHECK (rank_position > 0)`
+Primary keys and foreign keys enforce identity and references. Common constraints include positive result ranks and recommendation positions, a supported `top_k` range of 1–100, distinct endpoints for family links, and unique ranks per run. Foreign-key delete behavior depends on the relationship. For example, dependent results follow run deletion via a cascade, while deleting an account can set a case's owner reference to null. [Base schema](../database/sql/01_schema.sql)
 
-### 9.2. Reporting Views ([`02_reporting_views.sql`](../database/sql/02_reporting_views.sql))
-- `vw_run_comprehensive_summary`: Computes candidate counts, average semantic scores, and execution timestamps per analysis run.
-- `vw_cpc_section_coverage`: Aggregates the spread of candidate patents across CPC technology sections.
-- `vw_patent_retrieval_catalogue`: Denormalizes patents with concatenated assignees and CPC tags for rapid display.
+### 9.2. Reporting views
 
-### 9.3. Complex SQL Query Portfolio ([`04_query_portfolio.sql`](../database/sql/04_query_portfolio.sql))
-Contains 8 advanced queries covering the database operations below:
-1. **$Q_1$ (Inner Joins)**: Full patent attribution joining patents, domains, assignees, and inventors.
-2. **$Q_2$ (Outer Joins)**: Left outer join identifying unassigned or unclassified patents.
-3. **$Q_3$ (Aggregation & HAVING)**: Assignees with high average citations filtered via `HAVING COUNT(*) >= 5`.
-4. **$Q_4$ (Correlated Subquery)**: Isolates candidate patents using `NOT EXISTS` to detect missing family expansions.
-5. **$Q_5$ (Relational Division)**: Universal quantification ($\forall$) finding assignees covering all required CPC sections.
-6. **$Q_6$ (Window Functions)**: `DENSE_RANK() OVER (PARTITION BY ... ORDER BY ...)` ranking patents by citations within each domain.
-7. **$Q_7$ (Batch UPDATE)**: Conditional mathematical rescaling of scores.
-8. **$Q_8$ (Cascading DELETE)**: Clean removal of archived cases and all dependent runs, results, and metrics.
+| View | Contents |
+| --- | --- |
+| `vw_patent_retrieval` | Publication metadata and its preferred domain name. |
+| `vw_domain_year_counts` | Counts by domain and year using full domain memberships. One publication may contribute to multiple domain totals. |
+| `vw_case_risk_summary` | Cases and their runs with optional evaluation score, risk, and verdict. The application report adds an owner filter. |
 
----
+[View definitions](../database/sql/02_reporting_views.sql) · [Application report query](../backend/src/persistence/analysis_store.py#L224)
 
-## 10. Database Security & Role-Based Access Control (RBAC)
+### 9.3. Query portfolio
 
-Documented in [`database/sql/03_roles.sql`](../database/sql/03_roles.sql), the system enforces the **Principle of Least Privilege**:
+| Query | Operation |
+| --- | --- |
+| Q1 | Select and project preferred AI-domain publications from 2020 onwards. |
+| Q2 | Join and group assignee links, retaining assignees with at least ten linked records. |
+| Q3 | Use a correlated subquery to find publications cited above their preferred-domain average. |
+| Q4 | Join inventors and CPC assignments and count distinct publications per inventor/CPC pair. |
+| Q5 | Find assignees with publications covering each of the requested CPC sections A, G, and H. |
+| Q6 | Count stored family links using a left join and aggregation, then return the leading publications with multiple links. |
+| Q7 | Update draft cases untouched for more than 30 days to archived status. |
+| Q8 | Delete failed runs started more than seven days ago. Foreign keys cascade to the dependent run records. |
 
-```
-[ DBA / Root Admin ] ─── Full DDL, DCL, and Administrative Privileges
-          │
-          ├──► role_patent_app    ──► Granted to FastAPI Backend
-          │                           • DML: SELECT, INSERT, UPDATE, DELETE on application tables
-          │                           • Explicitly DENIED DDL (cannot drop tables or alter schema)
-          │
-          └──► role_patent_reader ──► Granted to Analysts & Auditors
-                                      • Read-only: SELECT on designated reporting views (vw_*)
-                                      • Masked access: Cannot query raw patent text or user tables
-```
+Q7 and Q8 are modifying SQL examples in the portfolio. For read-only demonstrations, use the SELECT examples Q1–Q6. [Query portfolio](../database/sql/04_query_portfolio.sql)
 
----
+## 10. Database Security & Application Access Control
+
+**Database privileges.** The administrator-run grant script defines `patent_app` with schema-level SELECT, INSERT, UPDATE, and DELETE, and `patent_reporter` with SELECT on three designated views. These SQL accounts are separate from the application accounts and roles. The Compose setup and configured database credentials determine the runtime principal. A direct SQL reader of the case-risk view can see the rows exposed by that view. Account ownership filtering is applied by the application query. [Grant script](../database/sql/03_roles.sql) · [Application report filtering](../backend/src/persistence/analysis_store.py#L224)
+
+**Application access.** The API stores Argon2id password hashes and only the digests of opaque session tokens. Sessions expire and can be revoked. The browser receives an HttpOnly cookie. Protected writes check a session-bound CSRF value, and authentication requests apply origin checks and shared database rate limits. Private case and run reads and writes use the authenticated owner ID. Saved-run evaluation and improvement load the server's owned snapshot. Ownerless legacy cases are hidden from ordinary accounts and require explicit operator assignment. [Authentication and ownership](authentication.md) · [Verification](reports/auth-verification.md)
 
 ## 11. Transaction Processing, ACID & Concurrency Control
 
-### 11.1. ACID Implementation
-All pipeline persistence operations in [`backend/src/persistence/analysis_store.py`](../backend/src/persistence/analysis_store.py) execute within atomic SQLAlchemy session blocks:
+### 11.1. Save boundaries
 
-```python
-with session_scope() as session:
-    # 1. Update run record
-    run.run_status = "completed"
-    run.completed_at = datetime.utcnow()
-    
-    # 2. Bulk insert top-k candidate hits
-    session.add_all(result_rows)
-    
-    # 3. Store evaluation metrics and recommendations
-    session.add(metric_row)
-    session.add_all(recommendation_rows)
-    # ATOMIC COMMIT: If an error occurs, the entire block rolls back
-```
+| Request | Atomic save unit |
+| --- | --- |
+| Retrieval pipeline | Create or lock the owned case, insert the run and ranked results, and update case state within one transaction. |
+| Evaluation | Confirm ownership of the run and upsert its evaluation row within a separate transaction. |
+| Improvement | Confirm ownership of the run and update its snapshot and recommendation rows within a separate transaction. |
 
-- **Atomicity**: Either all run results, metrics, and recommendations are committed, or the database rolls back to the previous state.
-- **Consistency**: Enforced through foreign keys, domain `CHECK` constraints, and unique rank constraints (`uq_run_rank`).
-- **Isolation**: Handled by InnoDB using **Repeatable Read** and Multi-Version Concurrency Control (MVCC), preventing dirty reads and non-repeatable reads.
-- **Durability**: Changes are committed to the InnoDB write-ahead redo log (`ib_logfile`), guaranteeing recovery across power failures.
+The SQLAlchemy session wrapper commits on success and rolls back on error. The foreign keys, checks, and unique constraints guard relational consistency. InnoDB handles isolation and durability according to the server configuration. Each API response can report its own persistence outcome, so a returned computation can be distinguished from a saved run. [Session handling](../backend/src/persistence/database.py) · [Save operations](../backend/src/persistence/analysis_store.py#L136)
 
-### 11.2. Two-Phase Locking (2PL)
-- InnoDB automatically applies **Strict Two-Phase Locking (Strict 2PL)** at the row level.
-- **Growing Phase**: Exclusive locks are acquired when inserting or updating runs and results.
-- **Shrinking Phase**: Locks are held until the explicit transaction commit or rollback, guaranteeing serializable execution and eliminating cascading aborts.
+### 11.2. Concurrency behavior
 
----
+The save operations use `SELECT ... FOR UPDATE` on existing owned records before changes that must be coordinated. The database connection code inherits the configured server isolation level. The guarantees of each save follow from its transaction boundaries, locking reads, and database settings. Computation, graph reads, and persistence span different components. Check constraints and transactions apply to the corresponding MySQL writes. [Persistence implementation](../backend/src/persistence/analysis_store.py#L136)
 
-## 12. Recent Trends (AI/ML/NLP) & Societal Concerns (Section 3 Indian Patent Act)
+## 12. AI Methods & Societal Considerations
 
-### Recent Trends:
-- **NLP & LLMs**: Google Gemini 2.5 and spaCy for structured query transformation.
-- **Dense Vector Embeddings**: Domain-specific PatentSBERTa transformer embeddings in FAISS.
-- **Graph Neural Networks (GNN)**: 3-layer GraphSAGE using PyTorch Geometric for query-time topological re-ranking.
+Patent language embeddings, property graphs, and query-time GraphSAGE offer complementary ways to discover prior art. The platform exposes the candidate source, relevant metadata, and available score components so a researcher can inspect why a result appeared. A narrower corpus or missing abstract can reduce coverage. A strong similarity score or graph connection is evidence for review rather than a legal conclusion.
 
-### Societal & Ethical Concerns:
-- **Democratizing Patent Intelligence**: Commercial patent tools (Derwent, PatSnap) cost \$10,000+ per year, disadvantaging independent inventors, startups, and university labs. This platform provides open-access patent feasibility assessment.
-- **Section 3 of the Indian Patent Act**: Automates compliance screening against non-patentable subject matter:
-  - *Section 3(d)*: Prevents patent thicketing and evergreen pharmaceutical monopolies.
-  - *Section 3(i)*: Safeguards public health by restricting patents on human medical diagnostic methods.
-  - *Section 3(k)*: Prevents monopolization of mathematical algorithms and software *per se*.
+The evaluation engine includes a rule-based screening component labeled India eligibility. It raises flags for human review, with the relevant code and evidence visible in the application. The weights and thresholds are project heuristics. Gemini calls can send idea and evidence text to the configured service. MySQL ownership checks and the public-only embedding cache address separate boundaries around saved research and reused public corpus data. [Eligibility checker](../backend/src/evaluation/india_eligibility.py) · [Authentication](authentication.md) · [Cache boundaries](performance.md)
 
----
+## 13. Execution Runbook & Verification
 
-## 13. Deployment, Execution Runbook & Verification
+1. Follow the root README for Python and frontend dependencies and environment configuration. Start or connect the configured MySQL and Neo4j services. The supplied Compose mapping exposes MySQL on host port 3307 and Neo4j Bolt on port 7687.
+2. For a fresh setup, use the database guide to prepare normalized data, import MySQL, project the graph, and build the FAISS artifacts from the catalog. For an existing installation, follow the additive schema and authentication migration instructions.
+3. Run `.\start.ps1` on Windows. It checks that the account schema is accessible first. For an unreachable locally configured Compose MySQL, it can start Docker Desktop and MySQL, wait for health, and retry the storage check. Incomplete schema or access problems are reported separately. Start the configured Neo4j instance separately.
+4. Once account storage is ready, the launcher starts or reuses FastAPI on `127.0.0.1:8000` and Vite on `localhost:5173`, then checks the API through the frontend proxy. Logs are under `output/logs/`. The README includes manual server commands.
+5. Register or sign in, submit an idea, inspect the returned candidates, and reopen an owned saved run. Evaluation and improvements can be checked separately. Use the documented test commands and opt-in live suites when reproducing verification.
 
-### Step 1: Start Database Containers
-```bash
-docker compose up -d mysql neo4j
-```
+[Setup and startup](../README.md) · [Database preparation and migration](database/README.md) · [Windows launcher](../start.ps1) · [Account readiness probe](../backend/scripts/database/check_account_storage.py)
 
-### Step 2: Initialize Relational Database & Ingest Data
-```bash
-cd backend
-python scripts/database/bootstrap_mysql.py
-python scripts/database/sync_mysql_to_neo4j.py
-```
-
-### Step 3: Run Database Contract Verification Tests
-```bash
-python -m unittest ../tests/test_persistence_contract.py
-```
-
-### Step 4: Launch FastAPI Server
-```bash
-python run_api.py
-```
-*API Swagger Documentation*: `http://127.0.0.1:8000/docs`
-
-### Step 5: Launch React Frontend
-```bash
-cd ../frontend
-npm install
-npm run dev
-```
-*Web Application*: `http://localhost:5173/`
-
----
+The October 5 migration check verified publication and graph consistency. The October 18 authentication check tested the live login, analysis, ownership, and restoration flow. The October 30 controlled CPU benchmark recorded 100.22 seconds for the baseline repeat and 9.47 seconds for the optimized warm repeat, with matching result order in that workload. These dated records describe what was tested, including benchmark limits. [Migration](reports/database-migration-status.md) · [Authentication](reports/auth-verification.md) · [Performance](reports/performance-verification.md)
 
 ## 14. Technical Design Questions
 
-**Q1: Why is this considered an "Integrated Database Solution"?**  
-> *Answer*: "The platform combines a relational database (MySQL 8.4 in 3NF) with a NoSQL graph database (Neo4j) and a vector index (FAISS). MySQL acts as the ACID source of truth for cases and audits, Neo4j handles 2.67M recursive citation edges with index-free adjacency, and FAISS handles dense vector similarity."
+**Why use both MySQL and Neo4j?** MySQL enforces structured catalog and research constraints. The derived Neo4j graph provides family and CPC traversals. FAISS finds semantic seeds in a vector index, and publication IDs connect the three representations.
 
-**Q2: How do you prove your relational schema is in 3NF?**  
-> *Answer*: "It satisfies 1NF because all attributes contain atomic values and multivalued lists are decomposed into junction tables. It satisfies 2NF because composite-key tables (like `run_patent_results`) have no partial dependencies. It satisfies 3NF because transitive dependencies were eliminated by creating separate tables for domains, assignees, and CPC codes. Every non-trivial functional dependency $X \rightarrow Y$ has a superkey as its determinant."
+**Where does normalization remove redundant data?** Assignee details belong in their own relation, and the junction records just the assignment keys. Domain names likewise live in the domain relation. This gives each editable description a single owner in the structured data model.
 
-**Q3: How does your project demonstrate Relational Division?**  
-> *Answer*: "Query $Q_5$ performs relational division to find assignees that hold patents across *all* specified CPC technology sections. In SQL, this is implemented using `JOIN`, `GROUP BY a.assignee_id`, and `HAVING COUNT(DISTINCT c.section) = n` matching the divisor set's cardinality."
+**How does Q5 express relational division?** It groups an assignee's publications over the selected CPC sections and compares the count of distinct matched sections to the size of the requested set.
 
-**Q4: How do you ensure database security?**  
-> *Answer*: "We implemented Role-Based Access Control (RBAC) following the Principle of Least Privilege. The application backend connects as `app_user` with DML-only privileges, while report viewers are restricted to `report_reader` with access only to abstract reporting views (`vw_*`), completely masking raw data."
+**What protects a private run?** A valid session identifies the user. The API and repository check that the run belongs to a case owned by that user. Saved-run endpoints use the stored authorized evidence.
 
-**Q5: What transaction isolation level is used and how is concurrency handled?**  
-> *Answer*: "MySQL InnoDB uses the Repeatable Read isolation level with Multi-Version Concurrency Control (MVCC) and Strict Two-Phase Locking (2PL). Transactions in our Python backend ensure that runs, results, and metrics are committed atomically."
+**What saves atomically?** A retrieval save commits its run and ranked results together. Evaluation and recommendation saves have independent transactions. Each request reports whether its output was persisted.

@@ -499,11 +499,19 @@ overlapping patents for both page branches; it uses only synthetic account/data.
 
 ## Local application startup
 
-`start.ps1` starts missing backend/frontend processes in the background, reuses
+`start.ps1` verifies account-storage access before starting the app. The
+read-only `backend/scripts/database/check_account_storage.py` returns a status
+without credentials or user data, checks required authentication columns, and
+distinguishes connection refusal from credential/schema failures. For a stopped
+local Compose MySQL on port 3307, the launcher starts Docker Desktop/MySQL and
+waits for the health check. Custom database connections are checked but are not
+started or reconfigured automatically.
+
+The launcher starts missing backend/frontend processes in the background, reuses
 already-running services, waits for model/API startup, and checks the Vite API
 proxy before reporting readiness. The backend uses a single Uvicorn process
 without Python auto-reload; manual development commands remain in the README.
-MySQL and the configured Neo4j instance must already be running. Logs under
+The configured Neo4j instance must be started separately. Logs under
 `output/logs/`, local scratch files under `tmp/`, environments, credentials and
 datasets stay out of Git. Final diagram exports under `output/pdf/` are tracked.
 

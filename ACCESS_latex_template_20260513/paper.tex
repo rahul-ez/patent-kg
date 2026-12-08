@@ -1,0 +1,500 @@
+\documentclass{ieeeaccess}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{bm}
+\usepackage{url}
+
+% -----------------------------------------------------------------------------
+% Updateable study constants. Change these macros when the dataset or validated
+% artifacts change; the manuscript body should not require manual number edits.
+% -----------------------------------------------------------------------------
+\newcommand{\RecordingIDs}{9}
+\newcommand{\SessionCount}{18}
+\newcommand{\WindowCount}{1817}
+\newcommand{\RestWindows}{905}
+\newcommand{\MotionWindows}{912}
+\newcommand{\SampleRate}{100}
+\newcommand{\WindowSeconds}{2.0}
+\newcommand{\WindowSamples}{200}
+\newcommand{\WindowOverlap}{50}
+\newcommand{\TremorLow}{4}
+\newcommand{\TremorHigh}{12}
+\newcommand{\VoluntaryLow}{0.5}
+\newcommand{\VoluntaryHigh}{4}
+\newcommand{\ConfidenceGate}{0.60}
+\newcommand{\SeverityEnter}{0.30}
+\newcommand{\SeverityExit}{0.20}
+\newcommand{\TargetSuppression}{50}
+\newcommand{\SuppressionTolerance}{5}
+\newcommand{\AdaptiveSuppression}{45.9}
+\newcommand{\FixedSuppression}{55.8}
+\newcommand{\AdaptiveExposure}{69.5}
+\newcommand{\FixedExposure}{96.0}
+\newcommand{\ExposureReduction}{27.6}
+\newcommand{\LRPrecision}{1.000}
+\newcommand{\LRRecall}{0.952}
+\newcommand{\LRFone}{0.974}
+\newcommand{\LRFPR}{0.000}
+\newcommand{\RFFone}{0.995}
+\newcommand{\SVMFone}{0.945}
+
+\history{Publication history and final submission dates to be supplied by IEEE.}
+\doi{10.1109/ACCESS.XXXX.XXXXXXX}
+
+\title{TremorTrace: A Simulation-First Embedded Framework for Detecting Deliberate Tremor-Like Motion and Evaluating Adaptive Control}
+\author{\uppercase{AUTHOR NAME(S) TO BE PROVIDED}\authorrefmark{1}}
+\address[1]{AFFILIATION, CITY, COUNTRY, AND E-MAIL ADDRESS TO BE PROVIDED}
+\tfootnote{Funding information, if applicable, must be supplied before submission. No funding statement is available in the project repository.}
+\markboth
+{Author et al.: TremorTrace: A Simulation-First Embedded Framework}
+{Author et al.: TremorTrace: A Simulation-First Embedded Framework}
+\corresp{Corresponding author and e-mail address to be provided.}
+
+\begin{document}
+\titlepgskip=-21pt
+\maketitle
+
+\begin{abstract}
+This paper presents TremorTrace, an engineering proof-of-concept that integrates inertial sensing, signal processing, classical machine learning, embedded inference, rule-based control, and a non-clinical suppression simulation. An ESP32 and MPU6050 acquire six-axis motion at \SampleRate~Hz. Acceleration is calibrated, mean-centered, band-pass filtered from \TremorLow--\TremorHigh~Hz, segmented into \WindowSeconds-s windows with \WindowOverlap\% overlap, and represented by nine spectral and statistical features. The evaluated feature table contains \WindowCount\ windows from \SessionCount\ sessions associated with \RecordingIDs\ anonymized recording identities: \RestWindows\ stationary-rest windows and \MotionWindows\ windows of deliberately produced tremor-like motion. Five-fold group cross-validation by recording identity gave the selected logistic-regression model precision \LRPrecision, recall \LRRecall, and F1 score \LRFone. In an end-to-end single-identity validation, the detector produced no positive windows during rest and detected 95.1\% of deliberate-motion windows. A simulation-only adaptive controller achieved \AdaptiveSuppression\% mean modeled power reduction with \AdaptiveExposure\ arbitrary amplitude-seconds, compared with \FixedSuppression\% and \FixedExposure\ for fixed parameters. Thus, adaptive operation reduced the defined control-effort proxy by \ExposureReduction\% but also produced lower modeled suppression. Embedded profiling showed that the complete diagnostic pipeline occupied 23.1\% of flash and 12.6\% of RAM. No diagnosed cohort or physical stimulation experiment was performed; the results establish implementation feasibility, not diagnostic validity or therapeutic efficacy.
+\end{abstract}
+
+\begin{keywords}
+adaptive control, embedded machine learning, inertial measurement unit, simulation, spectral analysis, tremor-like motion, wearable sensing
+\end{keywords}
+
+\section{Introduction}
+\label{sec:introduction}
+\PARstart{T}{remor} is clinically defined as an involuntary, rhythmic, oscillatory movement and is classified using clinical characteristics and etiology \cite{bhatia2018}. Objective measurement commonly complements visual rating because inertial sensors can quantify oscillation frequency and amplitude over time \cite{powell2009,mcgurrin2021,ali2024}. Translating such measurement into a wearable closed loop, however, requires more than a classifier. Acquisition timing, calibration, spectral estimation, subject-independent evaluation, embedded numerical parity, decision gating, parameter bounds, and actuator safety all affect whether a laboratory pipeline can become a defensible device.
+
+TremorTrace was developed as a reproducible engineering stack for studying these interfaces. The repository contains an ESP32/MPU6050 acquisition path, offline and embedded signal-processing implementations, nine-feature classifiers, a confidence- and hysteresis-gated controller, and an ordinary-differential-equation (ODE) model used to test adaptive logic without stimulating a person. Figure~\ref{fig:architecture} summarizes the implemented flow. The word ``tremor'' in project identifiers is retained for traceability, but the evaluated positive recordings are deliberate tremor-like hand motions. They have no documented neurological diagnosis or clinical rating. Likewise, ``suppression'' denotes reduction of \TremorLow--\TremorHigh~Hz power in a numerical response model, not a measured physiological or therapeutic effect.
+
+The present paper makes three bounded contributions. First, it documents the complete implementation from calibrated inertial samples to embedded probabilistic inference, including equations matched to source code. Second, it evaluates three classical classifiers with recording-identity-grouped cross-validation and reports embedded parity and resource measurements for the selected compact model. Third, it evaluates the closed-loop logic in simulation and reports both modeled power reduction and a clearly defined control-effort proxy, including the tradeoff between fixed and adaptive settings. These contributions are intended to support reproducibility and future protocol design, not to claim diagnosis, clinical validation, or treatment efficacy.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig_system_architecture.png}
+\caption{Implemented TremorTrace engineering flow. The final two stages are numerical: the controller selects parameter objects and the ODE model produces a simulated response. No electrical stimulation was delivered to a person. The displayed ``tremor'' class corresponds to deliberate tremor-like motion in the evaluated recordings.}
+\label{fig:architecture}
+\end{figure*}
+
+\section{Related Work}
+\label{sec:related_work}
+\subsection{Inertial Measurement of Tremor}
+Wearable inertial sensing provides a path from subjective observation to repeatable motion descriptors. Powell \emph{et al.} combined on-body inertial acquisition with frequency- and energy-oriented processing for clinical assessment \cite{powell2009}. McGurrin \emph{et al.} estimated an individual frequency range and quantified inertial signal power above baseline, validating their algorithm with a robotic arm and clinical ratings \cite{mcgurrin2021}. Ali \emph{et al.} used wearable sensors during drawing tasks \cite{ali2022} and later examined accelerometer and gyroscope measures for estimating essential-tremor severity \cite{ali2024}. These studies demonstrate the value of physical units, careful spectral definitions, and reference validation. TremorTrace borrows the general engineering pattern of windowed inertial spectral analysis, but the present dataset lacks clinical ratings, diagnoses, and a robotic reference; consequently, its outputs cannot be interpreted as clinical severity.
+
+\subsection{Windowed Spectral Estimation and Subject Grouping}
+The Welch method reduces periodogram variance by averaging modified short-segment spectra \cite{welch1967}. In TremorTrace, a two-second analysis window at \SampleRate~Hz yields 0.5-Hz discrete frequency spacing when the Welch segment spans the window. Overlapping windows are correlated, so randomly distributing windows across training and test sets would risk identity and temporal leakage. Work on wearable activity recognition has shown that subject-independent evaluation can be substantially more conservative than ordinary random cross-validation \cite{gholamiangonabadi2020}. The evaluation here therefore uses GroupKFold with recording identity as the group, keeping every window from a given identity in only one side of each split.
+
+\subsection{Peripheral Stimulation and Closed-Loop Research}
+Peripheral electrical stimulation has been studied as a potential means of altering tremor, but protocols, populations, stimulation parameters, and reported outcomes vary markedly \cite{pascual2021}. Kim \emph{et al.} integrated accelerometry and adjustable peripheral-nerve stimulation in a wearable research system \cite{kim2020}. Xu \emph{et al.} described a closed loop that detected rhythmic electromyographic bursts and triggered transcutaneous stimulation \cite{xu2016}, while Habibollahi \emph{et al.} investigated functional electrical stimulation using multiple inertial sensors and controlled stimulators \cite{habibollahi2024}. These systems motivate sensing-informed parameter selection, but they do not validate the numerical model used here. TremorTrace deliberately stops before actuation: it creates bounded parameter commands and passes them to a simplified damping model. Its simulated reductions must not be compared directly with human stimulation outcomes.
+
+\subsection{Classical Models for an Embedded Baseline}
+The evaluated candidate set comprises logistic regression, a support-vector machine (SVM) \cite{cortes1995}, and a random forest \cite{breiman2001}, implemented with scikit-learn \cite{pedregosa2011}. The selection rule requires mean precision and recall of at least 0.70 and then favors the smallest serialized qualifying model. This rule is a provisional engineering choice rather than a clinically selected operating point. Logistic regression is especially suitable as a first embedded baseline because standardization, one dot product, and a sigmoid can be reproduced with fixed feature order and modest memory.
+
+\section{System Architecture and Requirements}
+\label{sec:architecture}
+The system separates acquisition, signal processing, estimation, control, simulation, validation, and visualization. This separation permits the sensor-to-feature path, classifier, and controller to be tested independently. Table~\ref{tab:configuration} lists the principal configuration values stored in the repository. Parameters are loaded from configuration rather than duplicated throughout the application.
+
+\begin{table}[!t]
+\caption{Principal System Configuration}
+\label{tab:configuration}
+\centering
+\begin{tabular}{p{0.43\columnwidth}p{0.45\columnwidth}}
+\hline
+Item & Configured value \\
+\hline
+IMU / processor & MPU6050 / ESP32 \\
+Sampling / I$^2$C rate & \SampleRate~Hz / 400~kHz \\
+Accelerometer range & $\pm 2g$ \\
+Gyroscope range & $\pm 250$ deg/s \\
+Analysis band & \TremorLow--\TremorHigh~Hz \\
+Window / overlap & \WindowSeconds~s / \WindowOverlap\% \\
+Filter & Fourth-order Butterworth \\
+Inference confidence gate & \ConfidenceGate \\
+Severity enter / exit & \SeverityEnter\ / \SeverityExit \\
+Suppression target & \TargetSuppression$\pm$\SuppressionTolerance\% \\
+Simulation time step & 1~ms \\
+Modeled response latency & 50~ms \\
+Random seed & 42 \\
+\hline
+\end{tabular}
+\end{table}
+
+The acquisition firmware reads a 14-byte MPU6050 block over I$^2$C and emits six raw axes through a 115200-baud serial interface. In the offline path, the samples are calibrated and processed in Python. In the embedded diagnostic path, equivalent model parameters and a causal filter are compiled into the ESP32 application. The application is not an implantable or therapeutic device and does not include an electrical output stage.
+
+\section{Materials and Methods}
+\label{sec:methods}
+\subsection{Data Inventory, Labels, and Governance}
+\label{subsec:data}
+The evaluated artifact is \texttt{data/features/features.csv}. It contains \WindowCount\ feature rows derived from \SessionCount\ sessions associated with \RecordingIDs\ anonymized recording identities (\texttt{subj01}--\texttt{subj09}). Each identity contributes one stationary-rest session (\texttt{sess01}) and one deliberate tremor-like-motion session (\texttt{sess02}). Table~\ref{tab:data} reports the class distribution. Additional named folders exist under the raw-data tree, but no corresponding rows are present in the evaluated feature artifact; they are therefore outside the scope of all reported model results.
+
+\begin{table}[!t]
+\caption{Evaluated Dataset Structure}
+\label{tab:data}
+\centering
+\begin{tabular}{lrr}
+\hline
+Session label & Sessions & Windows \\
+\hline
+Stationary rest (negative) & \RecordingIDs & \RestWindows \\
+Deliberate tremor-like motion (positive) & \RecordingIDs & \MotionWindows \\
+\hline
+Total & \SessionCount & \WindowCount \\
+\hline
+\end{tabular}
+\end{table}
+
+The repository does not document participant demographics, diagnoses, recruitment, a protocol identifier, institutional review, consent, or data-sharing permission. The identifiers are therefore described as recording identities rather than research participants, and the positive class is not called pathological tremor. Before any submission that presents the recordings as human-subject research, the authors must supply a verified ethics/consent statement and provenance information. The current evidence supports only an engineering evaluation of anonymized recordings.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig_raw_sessions.png}
+\caption{Raw accelerometer and gyroscope telemetry used in the end-to-end validation for one recording identity. Left: stationary rest. Right: deliberate tremor-like motion. The plotted files contain 10,074 and 10,367 samples in the first monotonic timestamp segments, respectively. The labels describe the instructed recording conditions, not diagnoses.}
+\label{fig:raw_sessions}
+\end{figure*}
+
+\subsection{Calibration and Axis Selection}
+Let $r_{i}[n]$ be the signed raw sample for accelerometer axis $i\in\{x,y,z\}$, $b_i$ the rest-derived offset, and $R_a=2g$ the configured full-scale magnitude. The calibrated acceleration is
+\begin{equation}
+a_i[n] = (r_i[n]-b_i)\frac{R_a}{32768}.
+\label{eq:calibration}
+\end{equation}
+For the vertical axis, the calibration routine accounts for the nominal $1g$ gravity component when estimating the stationary offset. Gyroscope axes use the analogous conversion with the configured 250-deg/s range.
+
+Because the scalar feature set requires one motion channel, the batch pipeline identifies the acceleration axis with the greatest mean squared output after trial filtering in the analysis band:
+\begin{equation}
+i^{\star}=\arg\max_{i\in\{x,y,z\}}\frac{1}{N}\sum_{n=0}^{N-1}\tilde a_i^2[n].
+\label{eq:axis}
+\end{equation}
+The original calibrated channel $a_{i^{\star}}$ is then mean-centered and filtered for downstream processing. This data-dependent selection should be interpreted as a strongest-axis engineering heuristic, not anatomical alignment.
+
+\subsection{Filtering and Windowing}
+Offline processing applies a fourth-order Butterworth band-pass filter between \TremorLow and \TremorHigh~Hz with forward--backward filtering. If $x[n]$ denotes the mean-centered selected axis, the zero-phase offline result can be represented as
+\begin{equation}
+x_f[n]=\operatorname{filtfilt}\{B(z),A(z),x[n]\}.
+\label{eq:filtfilt}
+\end{equation}
+The embedded implementation instead uses a causal second-order-section direct-form-II-transposed realization. Consequently, offline waveform timing and real-time phase are not identical even when their magnitude responses agree closely.
+
+Each record is split into $N_w=\WindowSamples$-sample windows with step $N_s=100$ samples. The number of complete windows in a record of $N$ samples is
+\begin{equation}
+N_{\mathrm{win}}=1+\left\lfloor\frac{N-N_w}{N_s}\right\rfloor,
+\quad N\geq N_w.
+\label{eq:windows}
+\end{equation}
+The \WindowOverlap\% overlap increases temporal update frequency but does not create independent observations; this is one reason performance is grouped by identity.
+
+\subsection{Spectral and Statistical Features}
+For each filtered window, Welch's estimate $\widehat S_{xx}(f)$ is computed with \WindowSamples\ samples per segment. Let $\mathcal{B}=[\TremorLow,\TremorHigh]$~Hz and $\epsilon=10^{-12}$. Trapezoidal integration gives
+\begin{align}
+P_{\mathcal{B}} &= \int_{\mathcal{B}}\widehat S_{xx}(f)\,df, \\
+P_{\mathrm{all}} &= \int_{0}^{f_s/2}\widehat S_{xx}(f)\,df, \\
+R_P &= \frac{P_{\mathcal{B}}}{P_{\mathrm{all}}+\epsilon},
+\label{eq:powers}
+\end{align}
+and the dominant in-band frequency is
+\begin{equation}
+f_d=\arg\max_{f\in\mathcal{B}}\widehat S_{xx}(f).
+\label{eq:dominant}
+\end{equation}
+Time-domain root-mean-square (RMS) and variance are
+\begin{equation}
+x_{\mathrm{RMS}}=\sqrt{\frac{1}{N_w}\sum_n x_f^2[n]},\qquad
+s_x^2=\frac{1}{N_w}\sum_n (x_f[n]-\bar{x}_f)^2.
+\label{eq:timefeatures}
+\end{equation}
+With normalized spectral masses $q_k=S_k/\sum_j S_j$, the normalized spectral entropy is
+\begin{equation}
+H_s=-\frac{\sum_k q_k\log(q_k+\epsilon)}{\log K}.
+\label{eq:entropy}
+\end{equation}
+The final feature vector is
+\begin{equation}
+\bm{x}=[P_{\mathcal{B}},P_{\mathrm{all}},R_P,f_d,x_{\mathrm{RMS}},s_x^2,H_s,m_a,m_g]^\mathsf{T},
+\label{eq:features}
+\end{equation}
+where $m_a$ and $m_g$ are the window means of the Euclidean magnitudes of the calibrated three-axis acceleration and angular velocity. Feature order is fixed in training and firmware.
+
+\subsection{Model Training and Selection}
+Standardization is fitted only on each training fold:
+\begin{equation}
+z_j=\frac{x_j-\mu_j}{\sigma_j}.
+\label{eq:standardize}
+\end{equation}
+The candidates are logistic regression with at most 1000 optimizer iterations, an SVM with probability calibration, and a 100-tree random forest. Five-fold GroupKFold partitions by recording identity. Metrics are computed per fold and reported as unweighted fold means. For logistic regression,
+\begin{equation}
+p(y=1\mid\bm{z})=\sigma(\bm{w}^{\mathsf T}\bm{z}+b)
+=\frac{1}{1+\exp[-(\bm{w}^{\mathsf T}\bm{z}+b)]}.
+\label{eq:logistic}
+\end{equation}
+The discrete label is one when $p\geq0.5$; confidence is $\max(p,1-p)$; and the controller's provisional severity value is $s=\operatorname{clip}(R_P,0,1)$. The smallest serialized candidate whose mean precision and recall both reach 0.70 is selected. No clinical cost model or prespecified clinical sensitivity target underlies that threshold.
+
+\subsection{Controller Logic}
+The controller receives label $\hat y$, confidence $c$, severity $s$, and dominant frequency $f_d$. It rejects a window if $c<\ConfidenceGate$ or $\hat y=0$. For positive windows, hysteresis enters the active state at $s\geq\SeverityEnter$ and exits when $s<\SeverityExit$. Initial amplitude is linearly mapped to the configured 0--5 range. The requested pulse frequency is
+\begin{equation}
+f_p=\operatorname{clip}(f_d,20,100)\ \mathrm{Hz}.
+\label{eq:frequencyclip}
+\end{equation}
+Since the analyzed motion band is only \TremorLow--\TremorHigh~Hz, every ordinary in-band $f_d$ is clipped to the 20-Hz lower bound. Thus, the current controller does not actually preserve estimated tremor frequency in this field. Pulse width, duty cycle, on-time, and off-time are initialized at their configured lower bounds, and phase locking is disabled.
+
+After each simulated response, amplitude changes by at most 0.5 arbitrary units. For measured simulated suppression $S_k$, target $S^*=\TargetSuppression\%$, and tolerance $\delta=\SuppressionTolerance\%$,
+\begin{equation}
+A_{k+1}=\begin{cases}
+\min(A_k+0.5,5), & S_k<S^*-\delta,\\
+\max(A_k-0.5,0), & S_k>S^*+\delta,\\
+A_k, & \text{otherwise.}
+\end{cases}
+\label{eq:adapt}
+\end{equation}
+Algorithm~\ref{alg:loop} gives the implemented decision sequence.
+
+\begin{table*}[!t]
+\caption{Confidence- and Hysteresis-Gated Simulation Loop}
+\label{alg:loop}
+\centering
+\begin{minipage}{0.96\textwidth}
+\begin{algorithmic}[1]
+\REQUIRE calibrated inertial stream, fitted scaler and logistic model, controller configuration
+\FOR{each complete \WindowSamples-sample window}
+  \STATE select the strongest acceleration axis; mean-center and band-pass filter
+  \STATE compute the nine-element feature vector $\bm{x}$ and standardized vector $\bm{z}$
+  \STATE compute class probability, label $\hat y$, confidence $c$, severity $s$, and $f_d$
+  \IF{$c<\ConfidenceGate$ or $\hat y=0$}
+    \STATE disable the simulated intervention and continue
+  \ENDIF
+  \STATE update the active state with enter threshold \SeverityEnter\ and exit threshold \SeverityExit
+  \IF{the controller is active}
+    \STATE bound the parameter object and run the non-clinical ODE response model
+    \STATE calculate simulated band-power reduction $S_k$
+    \STATE update amplitude using (ef{eq:adapt}); retain the other configured fields
+  \ENDIF
+\ENDFOR
+\ENSURE window decisions, bounded parameter objects, simulated responses, and audit metrics
+\end{algorithmic}
+\end{minipage}
+\end{table*}
+
+\subsection{Simulation Model and Outcome Definitions}
+\label{subsec:simulation}
+The response model is intentionally simple. Given input acceleration $u(t)$, numerical gradients provide $\dot u(t)$ and $\ddot u(t)$. After a configured latency $\tau=50$~ms, a damping coefficient $d=15A$ is applied, where $A$ is the arbitrary controller amplitude. The implemented state equation is
+\begin{equation}
+\dot{\bm{y}}(t)=
+\begin{bmatrix}
+\dot u(t)-d(t)y_1(t)\\
+\ddot u(t)-d(t)y_2(t)
+\end{bmatrix},\quad
+d(t)=\begin{cases}0,&t<\tau,\\15A,&t\geq\tau.\end{cases}
+\label{eq:ode}
+\end{equation}
+It is integrated with \texttt{solve\_ivp} using a maximum 1-ms step. The first state is used as the response, clipped to the input peak magnitude, while samples before $\tau$ are copied from the input. This equation is not a model of neural recruitment, muscle activation, joint mechanics, or tissue-electrode interaction; the gain 15 is a simulation calibration constant.
+
+Simulated suppression is defined by in-band power before and after the model:
+\begin{equation}
+S=100\operatorname{clip}\left(\frac{P_{\mathrm{pre}}-P_{\mathrm{post}}}{P_{\mathrm{pre}}+\epsilon},0,1\right).
+\label{eq:suppression}
+\end{equation}
+When pre-model power is effectively zero, the implementation returns zero suppression. The exposure proxy is
+\begin{equation}
+E=\sum_{k=1}^{K}A_kT_k,
+\label{eq:exposure}
+\end{equation}
+reported in arbitrary amplitude-seconds. It is not electrical charge, energy, current density, or clinical dose, and it currently ignores duty cycle and pulse width. Its only valid use is internal comparison under the same simulator and cycle timing.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig_simulated_response.png}
+\caption{Illustrative two-second input and ODE output from the repository's simulation stage. The plotted 59.0\% value is the reduction produced for this example by (ef{eq:suppression}); it is not a human response, treatment effect, or result of electrical actuation.}
+\label{fig:simulation}
+\end{figure*}
+
+\subsection{Validation Design}
+Validation is organized into four evidence tiers. First, five-fold grouped cross-validation evaluates identity-independent classification within the available dataset. Second, deterministic synthetic sinusoids spanning 0.5--4~Hz and 4--12~Hz exercise frequency, amplitude, and out-of-band behavior. Third, an end-to-end repository script uses one rest session and one deliberate-motion session from \texttt{subj01}, followed by 15 simulation cycles for no-mitigation, fixed-parameter, and adaptive strategies. Fourth, firmware tests compare filter and model outputs with Python references and record execution time and memory. Unit and integration tests support implementation correctness but are not substitutes for independent scientific validation.
+
+\section{Results}
+\label{sec:results}
+\subsection{Grouped Classifier Evaluation}
+Table~\ref{tab:modelresults} reports unweighted means across the five recording-identity-grouped folds. Random forest obtained the greatest mean F1 score, whereas logistic regression met the provisional precision and recall requirements with a much smaller serialized artifact (943 bytes in the selection report) and was therefore selected for firmware. The fold results were not uniform: for logistic regression, recall ranged from 0.805 to 1.000, emphasizing the uncertainty hidden by the mean and the need for more identities.
+
+\begin{table}[!t]
+\caption{Five-Fold Grouped Classification Results}
+\label{tab:modelresults}
+\centering
+\begin{tabular}{lrrrr}
+\hline
+Model & Prec. & Recall & F1 & FPR \\
+\hline
+Logistic regression & \LRPrecision & \LRRecall & \LRFone & \LRFPR \\
+Random forest & 0.996 & 0.994 & \RFFone & 0.004 \\
+SVM & 0.928 & 0.973 & \SVMFone & 0.102 \\
+\hline
+\end{tabular}
+\end{table}
+
+A non-machine-learning rule using the current severity threshold of \SeverityEnter\ produced precision 0.500, recall 0.992, and F1 0.665 when reproduced on the full feature table. This comparison is descriptive rather than cross-validated and shows why an in-band-power threshold alone is insufficient for balanced separation in this dataset.
+
+\subsection{Synthetic Signal Checks}
+Across 44 synthetic combinations (11 frequencies and four amplitudes), the spectral routine missed no injected peak. Mean absolute dominant-frequency error was 0.055~Hz and the maximum was 0.20~Hz. Mean absolute RMS-amplitude error was $4.34\times10^{-4}g$, with a maximum of $5.25\times10^{-3}g$. No prespecified frequency- or amplitude-error acceptance threshold was recorded, so these values are characterization results rather than pass/fail evidence.
+
+An exploratory voluntary-band challenge compared 107 real deliberate-motion windows from one session with eight synthetic 0.5--4~Hz signals. Precision was 0.964, recall 0.991, F1 was 0.977, and four of the eight synthetic signals were classified positive (false-positive rate 0.500). The tiny synthetic negative set, absence of recorded voluntary activities, and mixing of real and generated inputs prevent a claim that the model distinguishes tremor from ordinary movement.
+
+\subsection{Single-Identity End-to-End Validation}
+The dated Feature 60 artifact passed all eight repository-defined engineering checks. The rest acquisition contained 10,074 samples over 100.73~s, and the deliberate-motion acquisition contained 10,367 samples over 103.66~s; both first monotonic timestamp segments were measured at \SampleRate~Hz with no detected gaps. The logistic model produced a 0.0\% positive rate for rest and a 95.1\% positive rate for deliberate motion. Figure~\ref{fig:inference} shows the corresponding window sequence. This is a within-identity demonstration and is not an additional independent test cohort.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig_window_inference.png}
+\caption{Window-level logistic-regression output in the single-identity end-to-end demonstration. The left session is stationary rest; the right session is deliberate tremor-like motion. ``Severity'' is the clipped power ratio in (ef{eq:powers}), not a clinical score.}
+\label{fig:inference}
+\end{figure*}
+
+Table~\ref{tab:strategies} reports the same validation's simulation-only strategy comparison. The adaptive strategy reduced the exposure proxy by \ExposureReduction\% relative to fixed parameters, calculated as $100(\FixedExposure-\AdaptiveExposure)/\FixedExposure$. It also produced 9.9 percentage points less modeled suppression. Therefore, the result indicates a tradeoff rather than adaptive superiority or equivalent efficacy. No-mitigation correctly produced zero suppression and zero exposure.
+
+\begin{table}[!t]
+\caption{Simulation-Only Strategy Comparison}
+\label{tab:strategies}
+\centering
+\begin{tabular}{lrr}
+\hline
+Strategy & Mean suppression (\%) & Exposure proxy \\
+\hline
+No mitigation & 0.0 & 0.0 \\
+Fixed parameters & \FixedSuppression & \FixedExposure \\
+Adaptive parameters & \AdaptiveSuppression & \AdaptiveExposure \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Embedded Parity, Timing, and Resources}
+The causal embedded filter was compared with a Python float32 causal reference over 30,000 samples and 299 windows. Maximum absolute error was $1.79\times10^{-6}$ and RMS error was $5.96\times10^{-7}$; no buffer overrun was observed. Mean filter time was 23.1~$\mu$s per sample and the measured maximum was 216~$\mu$s.
+
+For deterministic logistic-regression fixtures, firmware and Python produced identical labels; score error was within $10^{-4}$ and probability/confidence error within $10^{-5}$. Inference latency was 4--13~$\mu$s. The complete diagnostic firmware used 302,121 bytes of flash (23.1\%) and 41,420 bytes of RAM (12.6\%). In a 300-s serial diagnostic run it emitted 236 windows (47.2 windows/min), with zero reported processing errors, mean per-sample processing time 6.82~$\mu$s, and maximum 78~$\mu$s. The throughput was below the nominal 60 windows/min expected for a two-second window with one-second step because diagnostic power-spectrum and serial operations blocked acquisition and dropped approximately 28 samples per cycle. Raw-CSV end-to-end parity was skipped in that report. These measurements establish feasibility of the tested build, not continuous production readiness.
+
+\begin{table}[!t]
+\caption{Embedded Verification Summary}
+\label{tab:embedded}
+\centering
+\begin{tabular}{p{0.48\columnwidth}p{0.40\columnwidth}}
+\hline
+Measurement & Result \\
+\hline
+Causal filter max. absolute error & $1.79\times10^{-6}$ \\
+Causal filter RMS error & $5.96\times10^{-7}$ \\
+LR label parity & Exact on fixtures \\
+LR inference latency & 4--13~$\mu$s \\
+Full-build flash & 302,121 B (23.1\%) \\
+Full-build RAM & 41,420 B (12.6\%) \\
+300-s diagnostic throughput & 47.2 windows/min \\
+Diagnostic processing errors & 0 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+\label{sec:discussion}
+\subsection{What the Results Establish}
+The results establish that the repository implements a traceable chain from six-axis acquisition to a compact embedded classifier and a bounded simulation loop. Grouping folds by recording identity is a material strength because overlapping windows from the same identity never appear on both sides of a fold. The logistic model's mean precision of \LRPrecision and zero mean false-positive rate on stationary-rest windows are promising for this narrow two-session task. Its smaller model representation and microsecond-scale inference make it a practical embedded baseline even though the random forest had higher mean F1.
+
+The embedded tests also separate two questions that are often conflated. Numerical parity shows that the port reproduces reference causal calculations, whereas throughput testing reveals that the diagnostic implementation still misses the nominal window rate. A model can be correct for every processed window while the surrounding firmware loses samples. Both properties must be addressed before uninterrupted deployment.
+
+The simulation comparison is similarly nuanced. Adaptive control consumed less of the amplitude-time proxy, but fixed control produced greater modeled reduction. Because exposure omits pulse width and duty cycle and because the response model damps signals directly, the comparison says only that the current amplitude update can trade modeled output power for lower accumulated amplitude under this numerical setup.
+
+\subsection{Terminology and Clinical Boundaries}
+The experimental positive class is deliberate tremor-like motion. No clinician assigned diagnoses, no validated rating scale was recorded, and no clinical reference measurement was available. High classification performance can therefore reflect the contrast between stationary rest and deliberate oscillation rather than generalizable tremor physiology. In particular, stationary rest is an easier negative class than eating, writing, walking, reaching, or other voluntary tasks. The synthetic 0.5--4~Hz challenge does not repair this gap, as evidenced by its four false positives among eight signals.
+
+The simulation also has no evidentiary link to physiological stimulation. The state equation in (\ref{eq:ode}) directly damps a signal after a fixed delay. It does not represent the nonlinear recruitment and timing mechanisms discussed in the stimulation literature \cite{pascual2021,kim2020,habibollahi2024}. Consequently, ``suppression,'' ``amplitude,'' and ``exposure'' are model variables. They should not be relabeled as efficacy, current, voltage, charge, energy, or dose.
+
+\subsection{Design Issues Revealed by the Audit}
+The frequency-field mapping in (\ref{eq:frequencyclip}) is internally inconsistent: a detected 4--12~Hz oscillation always becomes the 20-Hz minimum command. If the field is intended to represent carrier frequency, it should be named and selected independently of $f_d$; if it is intended to track motion frequency, its bounds should include the measured band. The current minimum duty cycle is zero, yet the exposure proxy remains positive because it uses amplitude and elapsed time only. A future control-effort metric should account for whether an output is active and, for physical hardware, be defined from measurable electrical quantities.
+
+The offline and embedded filters also serve different numerical roles. Forward--backward filtering is noncausal and appropriate for offline feature construction, while the firmware uses a causal SOS filter. Although the causal implementation matches its causal Python reference closely, model training on zero-phase features and deployment on causal features may introduce distribution shift. Full raw-stream feature parity, followed by retraining on deployment-equivalent features if necessary, is required.
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+The main limitations follow directly from the available evidence:
+\begin{enumerate}
+\item The dataset has only \RecordingIDs\ recording identities, two session types per identity, and \WindowCount\ correlated overlapping windows. There is no external cohort.
+\item Recording provenance, demographics, diagnoses, clinical ratings, ethics review, consent, and data-sharing permission are not documented in the repository.
+\item Labels are session-level instructions: stationary rest versus deliberate tremor-like motion. Recorded voluntary activities and common confounders are absent.
+\item The model-selection thresholds of 0.70 precision and recall are provisional engineering values, not clinically justified operating requirements.
+\item The voluntary-band evaluation uses only eight synthetic negative signals and should not be interpreted as activity specificity.
+\item The response model is not physiological, its damping gain is calibrated for simulation, and no physical stimulator or human stimulation was evaluated.
+\item Controller bounds, target, hysteresis, and adaptation step are provisional. The current frequency mapping collapses all detected in-band frequencies to 20~Hz.
+\item The exposure metric is an arbitrary amplitude-time proxy and ignores duty cycle, pulse width, waveform, impedance, and electrical output.
+\item The primary end-to-end strategy comparison uses one recording identity and 15 numerical cycles.
+\item Diagnostic firmware throughput is below its nominal update rate, and the full raw-CSV feature-parity check was not executed.
+\end{enumerate}
+
+The next study should begin with a prospectively approved protocol, clearly characterized cohorts, repeated sessions, and recorded daily activities. Clinical tremor labels should be assigned independently and paired with a validated scale. Data splits should reserve identities and preferably collection sites for final testing. On the engineering side, the real-time feature path should be made nonblocking, raw-stream parity should be completed, and training should use the exact causal deployment transformations. Controller parameter semantics and units must be redesigned before any actuator is attached. Only after independent electrical safety review, hardware interlocks, current-limited biphasic output validation, and ethics approval should a physical stimulation feasibility study be considered.
+
+\section{Reproducibility and Evidence Traceability}
+\label{sec:reproducibility}
+Table~\ref{tab:evidence} maps major claims to repository artifacts. The dataset counts and model tables are intentionally exposed as macros near the beginning of this file, enabling later updates without searching prose. A fixed random seed of 42 is configured for model construction. The repository test suite contained 288 passing tests in the final recorded validation run; that count is evidence of software regression coverage, not statistical confidence.
+
+\begin{table*}[!t]
+\caption{Repository Evidence Used in This Manuscript}
+\label{tab:evidence}
+\centering
+\begin{tabular}{p{0.24\textwidth}p{0.68\textwidth}}
+\hline
+Claim family & Source artifact or implementation \\
+\hline
+System parameters & \texttt{config/system\_config.yaml} \\
+Evaluated windows and labels & \texttt{data/features/features.csv} \\
+Grouped model means and folds & \texttt{data/models/evaluation\_results.csv} and \texttt{evaluation\_results\_by\_fold.csv} \\
+Signal equations & \texttt{signal\_processing/filtering.py}, \texttt{spectral\_analysis.py}, and feature-extraction modules \\
+Training design & \texttt{ml/dataset\_builder.py}, \texttt{ml/train.py}, and \texttt{ml/evaluate.py} \\
+Controller and ODE model & \texttt{controller/} and \texttt{simulation/stimulation\_model.py} \\
+End-to-end values & \texttt{data/validation/feature60\_20260907\_122456/report.json} \\
+Embedded measurements & Firmware validation records summarized in \texttt{context/progress\_tracker.md} and repository test artifacts \\
+\hline
+\end{tabular}
+\end{table*}
+
+\section{Conclusion}
+\label{sec:conclusion}
+TremorTrace is a complete engineering proof-of-concept for inertial acquisition, windowed feature extraction, identity-grouped classification, compact embedded inference, gated parameter selection, and simulation-first adaptive evaluation. On the present rest-versus-deliberate-motion dataset, logistic regression achieved mean precision \LRPrecision, recall \LRRecall, and F1 \LRFone across five grouped folds. Embedded tests showed close numerical parity and modest memory use, while the diagnostic throughput result exposed remaining real-time integration work. In the numerical comparison, adaptive control used \ExposureReduction\% less of the defined amplitude-time proxy than fixed control but produced lower modeled suppression. These findings justify further engineering development and a properly governed validation protocol. They do not establish a diagnostic system, a clinical severity measure, or a tremor therapy.
+
+\section*{Statements Required Before Submission}
+\label{sec:statements}
+\textbf{Author contributions:} To be supplied using verified contributor roles.\\
+\textbf{Funding:} To be supplied.\\
+\textbf{Ethics approval and informed consent:} No verified statement is present in the repository; this information must be supplied before representing the recordings as human-subject research.\\
+\textbf{Data availability:} Repository location, access conditions, licensing, and permission to share the recordings must be supplied.\\
+\textbf{Conflict of interest:} To be supplied by the authors.
+
+\begin{thebibliography}{00}
+\bibitem{bhatia2018} K. P. Bhatia, P. Bain, N. Bajaj, \emph{et al.}, ``Consensus statement on the classification of tremors from the Task Force on Tremor of the International Parkinson and Movement Disorder Society,'' \emph{Movement Disorders}, vol. 33, no. 1, pp. 75--87, 2018, doi: 10.1002/mds.27121.
+
+\bibitem{powell2009} H. C. Powell, M. A. Hanson, and J. Lach, ``On-body inertial sensing and signal processing for clinical assessment of tremor,'' \emph{IEEE Trans. Biomedical Circuits and Systems}, vol. 3, no. 2, pp. 108--116, Apr. 2009, doi: 10.1109/TBCAS.2008.2006622.
+
+\bibitem{mcgurrin2021} P. McGurrin, J. McNames, T. Wu, M. Hallett, and D. Haubenberger, ``Quantifying tremor in essential tremor using inertial sensors---validation of an algorithm,'' \emph{IEEE J. Translational Engineering in Health and Medicine}, vol. 9, Art. no. 2700110, 2021, doi: 10.1109/JTEHM.2020.3032924.
+
+\bibitem{ali2022} S. M. Ali, S. P. Arjunan, J. Peter, \emph{et al.}, ``Wearable sensors during drawing tasks to measure the severity of essential tremor,'' \emph{Scientific Reports}, vol. 12, Art. no. 5242, 2022, doi: 10.1038/s41598-022-08922-6.
+
+\bibitem{ali2024} S. M. Ali, S. P. Arjunan, and J. D. Peter, ``Wearable accelerometer and gyroscope sensors for estimating the severity of essential tremor,'' \emph{IEEE J. Translational Engineering in Health and Medicine}, vol. 12, pp. 194--203, 2024, doi: 10.1109/JTEHM.2023.3329344.
+
+\bibitem{welch1967} P. D. Welch, ``The use of fast Fourier transform for the estimation of power spectra: A method based on time averaging over short, modified periodograms,'' \emph{IEEE Trans. Audio and Electroacoustics}, vol. 15, no. 2, pp. 70--73, Jun. 1967, doi: 10.1109/TAU.1967.1161901.
+
+\bibitem{gholamiangonabadi2020} D. Gholamiangonabadi, N. Kiselov, and K. Grolinger, ``Deep neural networks for human activity recognition with wearable sensors: Leave-one-subject-out cross-validation for model selection,'' \emph{IEEE Access}, vol. 8, pp. 133982--133994, 2020, doi: 10.1109/ACCESS.2020.3010715.
+
+\bibitem{pascual2021} A. Pascual-Valdunciel, G. W. Hoo, S. Avrillon, \emph{et al.}, ``Peripheral electrical stimulation to reduce pathological tremor: A review,'' \emph{J. NeuroEngineering and Rehabilitation}, vol. 18, Art. no. 33, 2021, doi: 10.1186/s12984-021-00811-9.
+
+\bibitem{kim2020} J. Kim, T. Wichmann, O. T. Inan, and S. P. DeWeerth, ``A wearable system for attenuating essential tremor based on peripheral nerve stimulation,'' \emph{IEEE J. Translational Engineering in Health and Medicine}, vol. 8, Art. no. 2000111, 2020, doi: 10.1109/JTEHM.2020.2985058.
+
+\bibitem{xu2016} F. L. Xu, M. Z. Hao, S. Q. Xu, Z. X. Hu, Q. Xiao, and N. Lan, ``Development of a closed-loop system for tremor suppression in patients with Parkinson's disease,'' in \emph{Proc. 38th Annu. Int. Conf. IEEE Engineering in Medicine and Biology Society}, 2016, pp. 1782--1785, doi: 10.1109/EMBC.2016.7591063.
+
+\bibitem{habibollahi2024} Z. Habibollahi, Y. Zhou, M. E. Jenkins, S. J. Garland, E. Friedman, M. D. Naish, and A. L. Trejos, ``Tremor suppression using functional electrical stimulation,'' \emph{IEEE Trans. Neural Systems and Rehabilitation Engineering}, vol. 32, pp. 3289--3298, 2024, doi: 10.1109/TNSRE.2024.3453222.
+
+\bibitem{cortes1995} C. Cortes and V. Vapnik, ``Support-vector networks,'' \emph{Machine Learning}, vol. 20, pp. 273--297, 1995, doi: 10.1007/BF00994018.
+
+\bibitem{breiman2001} L. Breiman, ``Random forests,'' \emph{Machine Learning}, vol. 45, pp. 5--32, 2001, doi: 10.1023/A:1010933404324.
+
+\bibitem{pedregosa2011} F. Pedregosa, G. Varoquaux, A. Gramfort, \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Machine Learning Research}, vol. 12, pp. 2825--2830, 2011.
+\end{thebibliography}
+
+\EOD
+\end{document}

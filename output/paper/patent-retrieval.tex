@@ -1,0 +1,280 @@
+\documentclass{ieeeaccess}
+
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{etoolbox}
+\usepackage[hidelinks]{hyperref}
+\urlstyle{same}
+\hypersetup{
+  pdftitle={A Graph-Enhanced Patent Intelligence Platform for Prior-Art Discovery and Invention Refinement},
+  pdfsubject={IEEE Access manuscript draft on the Graph-Enhanced Patent Intelligence Platform}
+}
+
+% Preserve the supplied IEEE Access layout while omitting publisher metadata
+% that does not exist for this manuscript.
+\makeatletter
+\newcommand{\draftoddfoot}{\hfill{\footerpagefont\thepage}}
+\newcommand{\draftevenfoot}{{\footerpagefont\thepage}\hfill}
+\newcommand{\setdraftfooter}{%
+  \let\@oddfoot\draftoddfoot
+  \let\@evenfoot\draftevenfoot
+}
+\apptocmd{\ps@titlepage}{\setdraftfooter}{}{}
+\apptocmd{\ps@headings}{\setdraftfooter}{}{}
+\pagestyle{headings}
+\patchcmd{\@maketitle}
+  {{\vss\doifont Digital Object Identifier\space\@doi\vss}\vspace*{7.4mm}\par}
+  {\vspace*{2mm}\par}{}
+  {\PackageError{patent-paper}{Could not hide the template DOI line}{Use the supplied class.}}
+\makeatother
+
+\begin{document}
+
+\history{Manuscript draft, November 2026.}
+\doi{}
+\title{A Graph-Enhanced Patent Intelligence Platform for Prior-Art Discovery and Invention Refinement}
+% Set author order, affiliations, and correspondence before submission.
+\author{\uppercase{Author information pending}}
+\markboth{Graph-Enhanced Patent Intelligence Platform}{Graph-Enhanced Patent Intelligence Platform}
+
+\begin{abstract}
+Early-stage inventors often start with a short idea description and limited knowledge of the vocabulary used in patent documents. They need to discover related publications, understand how each result relates to their idea, and decide what technical distinctions to investigate. We present a web platform that connects these tasks in a single research workflow. PatentSBERTa and FAISS retrieve semantically similar publications. A Neo4j knowledge graph expands the candidates through patent families and Cooperative Patent Classification links, and a GraphSAGE model combines graph context with textual similarity for reranking. The interface exposes candidate provenance, score components, and related publications. It uses the retrieved evidence for preliminary screening and design-refinement guidance, and lets researchers reopen prior runs in an authenticated workspace. MySQL stores the normalized corpus and owner-scoped research records. The system was exercised with 58,428 publications across six domains. In a live authenticated verification run, it retrieved and saved 94 grouped results, produced a screening assessment and refinement guidance, and restored the saved run after sign-in. These observations demonstrate the workflow on the imported collection. Relevance and screening accuracy remain open evaluation questions.
+\end{abstract}
+
+\begin{keywords}
+Invention refinement, knowledge graphs, patent information retrieval, prior-art discovery, research support systems, semantic search
+\end{keywords}
+
+\titlepgskip=-15pt
+\maketitle
+
+\section{Introduction}
+\label{sec:introduction}
+\PARstart{A}{n} inventor exploring a new mechanism has to translate a design idea into terms that a patent search system can match. Publications may describe related mechanisms using different technical terms. An initial keyword or classification search can give the researcher a starting point, but a usable result also requires context. A publication can appear because its language resembles the idea, because it belongs to a relevant family, or because it shares a technology classification. Each route offers a different reason to inspect the document. After reviewing the evidence, the researcher still has to decide what parts of the proposed design to check, distinguish, or revise.
+
+We built the Graph-Enhanced Patent Intelligence Platform to support this early research process. Starting from a short invention description, the application returns ranked publications, shows how they were discovered, and interprets the evidence through an optional screening and refinement workflow. A case can group multiple attempts, each with its own original idea text, retrieved evidence, and later outputs. A researcher can return to an earlier attempt and see the evidence that informed it.
+
+The main contribution is the integration of three capabilities in a working application. First, semantic search provides candidate seeds and a patent knowledge graph supplies family and technology connections that can surface additional documents. Second, graph-aware ranking and an inspectable evidence view expose the source of a candidate and its role in the preliminary assessment and guidance. Third, the workspace keeps the idea and its supporting evidence together across saved runs, with ownership enforced at storage boundaries. We describe and verify the system as an integrated workflow.
+
+\subsection{From a Search Result to a Research Decision}
+The system treats an invention description as a working statement of a mechanism, its purpose, and any constraints the researcher can supply. The immediate task is to find material worth reading and identify which design choices need closer comparison. This requires an interpretable path from the search input to the underlying documents. A high semantic score can direct the researcher to similar language, a family link can lead to another publication in a priority network, and a CPC link can bring in different approaches to a related technical problem. Each provides evidence for a different question.
+
+The intended output is a set of research decisions that can be revisited. The researcher can inspect the source documents, identify features that appear frequently in the retrieved set, and decide whether to clarify the description or explore a different technical configuration. Keeping the earlier wording and evidence in a separate run makes that sequence auditable when a case is revisited.
+
+\section{Related Work}
+\label{sec:related}
+CLEF-IP established citation-based test collections for studying prior-art retrieval in large, multilingual patent corpora \cite{roda2009}. We address an earlier point in the research process, where the researcher starts from a short natural-language description rather than a complete patent document. The application supports exploration across semantic and graph signals, and its outputs can be examined at the publication level. Comparative retrieval effectiveness is a separate question for which judged collections and invention-style queries are needed.
+
+Sentence-BERT supports independently computing text representations for similarity search \cite{reimers2019}. PatentSBERTa adapts this approach to patent text \cite{bekamiri2024}. FAISS provides the vector-search operations used to produce an initial candidate pool \cite{douze2025}. Patent family links represent priority relationships \cite{lensfamilies}, and the Cooperative Patent Classification (CPC) provides a structured technology vocabulary \cite{cpcscheme}. We use these complementary structures to discover documents linked to textually similar seeds. GraphSAGE learns neighborhood aggregation functions that can be applied to new nodes \cite{hamilton2017}. The platform applies a pretrained patent GraphSAGE checkpoint at query time and exposes its contribution alongside semantic similarity.
+
+\section{Platform Workflow and Architecture}
+\label{sec:architecture}
+A researcher signs in, opens or creates a case, and enters a short description of the idea. The platform prepares the query, returns ranked publications with source labels, and provides a graph view for exploring relationships. The researcher can request a screening assessment and design-refinement guidance on that evidence, then reopen the recorded run later. Figure~\ref{fig:context} shows the system boundary. The detailed process and store flows are shown in Fig.~\ref{fig:dfd} in the appendix.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=.88\textwidth]{figures/04-dfd-level-0.png}
+\caption{System context. The researcher supplies the invention description and receives ranked evidence and guidance. The data maintainer prepares the public corpus. Gemini provides structured extraction or explanation when configured.}
+\label{fig:context}
+\end{figure*}
+
+\subsection{Application and Data Stores}
+A React web client presents idea intake, processed query, retrieved publications, a knowledge graph, graph scores, screening, refinement, and saved runs. A FastAPI service coordinates these stages. MySQL holds publication facts, relationships, accounts, sessions, and saved research. The catalog uses primary and foreign keys to preserve entity identity and integrity independently of relationships between entities, consistent with the relational data model \cite{codd1970}. Neo4j is a projection of the public patent catalog for graph traversal. FAISS stores normalized title--abstract embeddings with a mapping to publication IDs. Those identifiers tie retrieval results back to their catalog and graph records.
+
+The graph links publications to technology domains, assignees, inventors, non-patent literature, CPC codes, and family members. Figure~\ref{fig:graph} shows the node types and relationship directions. It is the basis for inspecting pathways such as a shared CPC linking two publications or two publications connected through a family relationship. The conceptual schemas and relational implementation are shown in Figs.~\ref{fig:er-catalog}--\ref{fig:normalization}.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=.70\textwidth]{figures/06-nosql-neo4j-property-graph.png}
+\caption{Neo4j projection of the patent catalog. Typed relationships support graph traversal while publication identifiers link each node to the corresponding catalog record.}
+\label{fig:graph}
+\end{figure*}
+
+\subsection{Public Catalog and Private Research Records}
+The catalog models each publication as a record with a stable Lens ID. Separate association tables attach CPC codes, contributors, domains, family links, and references without duplicating resource descriptions across patent rows. Citation snapshots associate a count with a publication and observation date. The Neo4j projection preserves the typed associations that support traversal, while the FAISS mapping connects an index position to its representative publication. These identities make it possible to inspect a source document after traversing a graph edge or retrieving a vector.
+
+Private data follow a case--run--result structure. A case belongs to an account and can collect several attempts. A run records the submitted description and settings, including seed count and graph scoring mode. A run-to-publication association stores a candidate's rank, source, and score fields for that run. The same publication can appear in other runs with different scores. Optional screening and improvement records are associated with the relevant run, so a score for an earlier description can be interpreted using the evidence available at that point.
+
+\subsection{Research Workspace}
+The workspace uses Argon2id password hashes, opaque sessions stored as token hashes, and session-bound cross-site request forgery checks. The service checks case ownership when listing, reopening, or updating a run \cite{auth2026}. Public patent evidence can be shared across users, while their cases and saved analyses are owner-scoped.
+
+For saved-run evaluation and refinement, the API resolves the run under the authenticated account before using its stored input and evidence. The database checks ownership again when committing the corresponding output. The initial run and its retrieved rows are written in one transaction. Later assessments and recommendations can succeed or fail independently of that initial commit. The response distinguishes computation status from saving status, allowing the UI to identify a result that was generated but could not be recorded. Reopening a saved run loads its stored response rather than rerunning discovery against a changed corpus \cite{integration2026,auth2026}.
+
+\section{Graph-Enhanced Prior-Art Discovery}
+\label{sec:method}
+The discovery stage moves from language similarity to connected publications and an inspectable ranking.
+\subsection{Prepare and Retrieve}
+The researcher supplies a short free-text description of the technical idea. The natural-language processing stage produces cleaned text and extracts keywords and entities. It uses structured Gemini output when available, with local extraction as a fallback. The interface reports which source produced the processed query.
+
+PatentSBERTa maps the query and the corpus titles and abstracts into 768-dimensional vectors. The system uses a flat inner-product FAISS index on normalized vectors. The semantic score for query $q$ and indexed text $t$ is the cosine similarity
+\begin{equation}
+s_\mathrm{sem}(q,t)=\widehat{\mathbf{v}}_q^\mathsf{T}\widehat{\mathbf{v}}_t ,
+\label{eq:similarity}
+\end{equation}
+where $\widehat{\mathbf{v}}$ denotes a unit-normalized embedding. The top-$k$ mapped publication IDs seed the next stage.
+
+The initial similarity search ranks text representatives by the prepared query. The index resolves those representatives back to publication IDs so the next stage can traverse document-level relationships. A low seed count reduces the initial pool but can still yield a larger set of graph-connected publications. The seed count controls the entry points to discovery, and the graph expansion and final display have their own candidate counts.
+
+\subsection{Expand, Rerank, and Explain}
+Neo4j retrieves in-corpus family members and publications sharing CPC assignments with the seeds. The pipeline tags added candidates with their route and limits CPC fan-out both per code and across the query. This lets users distinguish publications surfaced by text similarity from those discovered through the graph. The implementation follows SIMPLE and EXTENDED family edges from the seeds and excludes seeds and incomplete graph nodes from expansion. A CPC candidate is reached by traversing from a seed to a code and back to another publication. The default CPC selection considers up to ten candidates per code, prioritizes higher incoming citation counts, and caps the unique CPC additions at 100 after excluding seed and family hits. This cap applies to CPC additions. Family expansion remains separate. Both groups of added publications receive a cosine similarity score against the original query vector before reranking.
+
+This ordering has two consequences. A candidate reached through more than one route appears once, with the route through which it was added. The citation count used to bound CPC expansion is a candidate-selection heuristic. A frequently cited publication may provide useful context, while a recent or less cited publication with a closer technical fit can be excluded by the cap. Investigating that tradeoff requires comparing graph candidates before and after the cap on judged examples.
+
+For reranking, a local subgraph connects candidates and supporting neighbors through family links, shared classifications, and shared non-patent references. The node input concatenates each text vector with 12 attributes for counts, jurisdiction, and domain. The GraphSAGE model projects the features to 256 dimensions, then aggregates through layers of widths 128, 64, and 32, with a residual link. The default graph score is a structural novelty proxy derived from recency, citation counts, and family size. A separate mode computes similarity to the subgraph centroid from the 64-dimensional graph embeddings. The selected graph signal is scaled across candidates and blended with semantic similarity:
+\begin{equation}
+s_\mathrm{rank}(q,p)
+=0.70\,s_\mathrm{sem}(q,p)+0.30\,s_\mathrm{graph}(q,p).
+\label{eq:ranking}
+\end{equation}
+
+When graph ranking is unavailable, the platform can return semantic ordering and a status indicating the fallback. Publications with repeated full title and abstract text are grouped after ranking, while the related retrieved publication IDs stay available for inspection. A family or CPC connection can therefore be used to find evidence without implying that two publications have the same disclosure.
+
+\subsection{Interpreting Graph Scores}
+In the subgraph, the semantic portion of each node vector represents its title and abstract. The additional attributes are three log-transformed counts for outgoing citations, incoming citations, and family size, three jurisdiction indicators, and six domain indicators. Structural neighbors can influence the representations without becoming results shown to the user. The reranker scales graph values relative to the current candidate set and uses a neutral graph score of 0.5 when those values are constant. A graph score therefore depends on the query context and scoring mode. A shift in rank between saved runs can result from a different candidate neighborhood as well as from a change in the idea text.
+
+The interface exposes the semantic, graph, and combined scores and keeps the initial semantic rank for direct seeds. It also labels results by discovery route. For an expanded publication, the route gives the reason that it entered the candidate set. The semantic score indicates how closely its text matches the query. Inspecting the underlying graph and publication lets the researcher examine the relationship itself.
+
+\section{Screening and Invention Refinement}
+\label{sec:assessment}
+\subsection{Assess Against Retrieved Evidence}
+The assessment uses two views of the same idea. The main ranked list describes whole-idea matches, and the novelty calculation uses the similarity and available graph values from these hits. The assessment also extracts technical concepts and runs separate FAISS searches for them, enriching the concept clusters with CPC assignments. This supports questions about a component or function even when it is only weakly represented in whole-idea results. For example, a battery with an embedded temperature sensor may have separate evidence clusters for solid-state cells, sensor placement, and charge-control behavior. This example illustrates how to read the concept clusters. It does not identify the extracted concepts from the recorded verification run.
+
+Table~\ref{tab:screening} summarizes the five weighted outputs. For the novelty dimension, the semantic component is based on the complement of rank-weighted semantic similarity. If a numerical graph component is present, the novelty calculation blends semantic novelty and that component with weights of 0.60 and 0.40. The graph term follows the selected ranking mode. In similarity mode it reflects similarity to the subgraph centroid, which should be interpreted differently from the trained novelty proxy.
+
+\begin{table}[!t]
+\caption{Screening dimensions and representative evidence.}
+\label{tab:screening}
+\centering
+\footnotesize
+\begin{tabular}{@{}p{.24\columnwidth}r p{.53\columnwidth}@{}}
+\toprule
+Dimension & Weight & Evidence used \\
+\midrule
+Novelty & 30\% & Semantic overlap and available graph scores \\
+Non-obviousness & 35\% & Concept combinations, classification distance, and citation isolation \\
+Landscape & 15\% & Citation density, recorded legal status, and assignee concentration \\
+Claim breadth & 10\% & CPC depth and dispersion as proxies for breadth \\
+Timing & 10\% & Publication years and recency signals \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Let $d_i$ be each dimension score scaled to $[0,100]$, $w_i$ its table weight, and $c$ the confidence factor based on technical depth. The system combines the dimensions and pulls the raw blend toward 50 according to that factor:
+\begin{align}
+S_\mathrm{raw} &= \sum_{i=1}^{5} w_i d_i, \\
+S_\mathrm{screen} &= c\,S_\mathrm{raw}+50(1-c).
+\end{align}
+The result exposes the weights, the weighted contributions, and the technical-depth confidence. A description with little information about its proposed mechanism produces a less decisive aggregate. A fast mode skips the Gemini-dependent checks for motivation to combine and idea reconstruction, using neutral values for those sub-scores. The implementation also reports jurisdiction-specific rule flags separately from the numerical blend. These behaviors matter when comparing assessments from different runs.
+
+These dimensions are operational screening signals. They rely on the available text, classifications, graph structure, and metadata. The assessment cannot resolve the scope of legal claims from title and abstract similarity alone, and the score has not been calibrated against patent-office outcomes.
+
+\subsection{Turn Evidence Into Next Research Steps}
+The improvement stage converts the screening outputs and retrieved hits into specific items to investigate. It first identifies the primary domain, then checks for conditions such as strong textual overlap, strong graph similarity, a crowded result set, and weak novelty signals. It returns the diagnosis together with weaknesses and a short list of the highest-semantic-similarity publications. This preserves a direct path from the recommended research direction to the documents the researcher should inspect.
+
+The strategy selector maps the diagnosis and domain to a set of predefined design directions. A second path checks which adjacent domains are underrepresented in the retrieved set and retrieves alternatives from a curated domain crossover matrix. Here, low density describes the neighborhood returned for the current query. It provides a direction for research, with coverage of the imported corpus and retrieval configuration determining what is visible. Gemini can turn the already selected directions into a readable explanation. A deterministic fallback presents the same structured items when the provider is unavailable.
+
+A researcher can take an overlapping publication, identify the part of the mechanism it describes, and decide whether a proposed refinement is technically meaningful. In the battery example, a distinction worth investigating could concern where the sensor measures temperature and how the measurement changes the charge-control response. That is an illustrative research question rather than a recorded recommendation or claim of differentiation. If the researcher revises the input to specify those details, the new run retains its own evidence. The earlier run supplies a basis for comparing which overlaps remain after the revision.
+
+\section{Implementation and Verification}
+\label{sec:verification}
+Separate checks examined the corpus, the working application, and retrieval latency.
+\subsection{Corpus and Data Integrity}
+The implementation uses six Lens exports covering artificial intelligence, automotive, energy, Internet of Things, mechanical, and medical technologies. The processed corpus contains 58,428 canonical publication IDs \cite{lensfields,audit2026}. One vector represents each normalized title--abstract text key, yielding 36,353 index entries. MySQL and Neo4j retain the publication identities and relationships. The migration verification matched the catalog and graph publication-ID sets and 749,202 CPC links, and checked for duplicate or stub patent nodes and self-referential family edges \cite{migration2026}. Family links remain limited to the imported collection.
+
+\subsection{End-to-End Workflow}
+A live browser integration check used a generic solid-state lithium battery idea with temperature sensing. The first run retrieved evidence, generated a fast-mode assessment and refinement guidance, and saved the outputs. A follow-up run verified live GraphSAGE ranking after a fallback-path import fix. It returned 87 grouped results from a five-seed request, demonstrating that graph expansion can grow the evidence pool. The verification saved the attempts as distinct runs in the same case and reopened case history \cite{integration2026}. This count measures candidate expansion and grouping, without relevance judgments.
+
+A subsequent authenticated browser check exercised registration, retrieval, ranking, screening, refinement, sign-out, and restoration. The pipeline completed with 94 grouped results for that workload, and the assessment and guidance were saved under the selected run. Separate live database checks with two temporary accounts covered ownership boundaries for reading and modifying cases and runs \cite{auth2026}. Together, the checks demonstrate the application path from intake to the recorded evidence and guidance. They establish functional integration within the tested settings.
+
+\subsection{Verification Boundaries}
+The catalog check compared source and graph identifiers and associations to confirm that the public collection was projected consistently. The live browser checks then exercised the analysis workflow with actual models and database services. These checks covered different questions. Matching identifiers and CPC links establishes that those data reached the graph. Completing an authenticated run demonstrates that the application can return, store, and restore its outputs. Neither observation establishes how many relevant prior publications were retrieved.
+
+The verification also exercised degraded behavior with a controlled fixture. It checked that an unsaved analysis and graph or ranking fallback were visible in the interface. Integration checks addressed transactional rollback and preservation of run snapshots across refresh. The authenticated workflow used fast screening. It supplies evidence that the screening and recommendation stages executed and persisted in that mode \cite{integration2026,auth2026}.
+
+\subsection{Supporting Performance Measurement}
+For interaction latency, the implementation reuses compatible public patent vectors, batches missing public encodings, and passes the private query vector between stages of a request. An in-process cache and a local SQLite store retain only reusable public vectors. In a single fixed workload comparison with the same corpus, $k=10$, and unchanged graph and ranking settings, the CPU pipeline took 100.22~s for a baseline repeat and 9.47~s for an optimized same-process repeat. Figure~\ref{fig:runtime} summarizes the recorded conditions. All 103 grouped representative IDs appeared in the same order, with a maximum absolute change of $10^{-6}$ in the reported rounded semantic and combined scores \cite{perf2026}. The timing excludes external NLP, resource preload, HTTP transport, and saving. Multiple optimizations were applied together, so their individual effects were not measured.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{figures/retrieval-runtime.pdf}
+\caption{Retrieval wall time for one fixed CPU workload. The optimized restart uses the previously populated disk cache. The timed interval covers the retrieval pipeline.}
+\label{fig:runtime}
+\end{figure}
+
+\section{Limitations and Evaluation Priorities}
+\label{sec:limitations}
+This system was verified on selected use cases and a six-domain import. A broad prior-art search would need wider corpus and claim coverage. A relevant distinction can occur in claims or detailed descriptions even when titles and abstracts are similar. Family connections and shared CPC codes provide useful investigation paths, but they can also add results with weak relevance to the specific mechanism. Likewise, the initial representative seed for a repeated text can miss a useful edge associated with another publication.
+
+A comparative retrieval evaluation should measure lexical search, dense retrieval, family and CPC expansion, and the full graph reranker on the same judged queries. It should report candidate recall and ranked effectiveness at both document and family levels, with time cutoffs where the query asks for earlier publications. CLEF-IP provides a starting point for citation-derived relevance evidence \cite{roda2009}. Expert judgments on short, early-stage descriptions would test the platform's intended use. The assessment dimensions and generated guidance require review for evidential support and practical usefulness. A broader latency study would measure diverse workloads and concurrent users.
+
+The evaluation should distinguish discovery quality from decision support. For discovery, hold the candidate budget and corpus fixed across lexical, semantic, and graph configurations, then report how many judged publications enter the candidate set before reranking and how high they appear afterward. A family-disjoint, date-aware split reduces the chance that near-identical family members or later publications inflate scores. Review can also separate direct mechanism matches from useful background references. For decision support, reviewers can assess whether a screening explanation points to the right evidence, whether suggested refinements address the identified overlap, and whether two attempts can be compared consistently. These would test the primary workflow more directly than result counts or latency alone.
+
+\section{Conclusion}
+The platform connects early-stage invention descriptions to ranked patent evidence, shows how results were found, and supports a documented refinement process. Semantic retrieval, patent relationships, and query-time GraphSAGE provide complementary discovery and ranking signals. The screening and guidance stages help researchers decide which overlaps and technical distinctions to investigate next. Live verification exercised this path through saving and reopening analysis runs, within the scope of the imported corpus.
+
+\begin{samepage}
+\section*{Reproducibility Materials}
+The cited project records describe the catalog and projection checks, live workflow verification, access-control tests, and CPU timing protocol. The benchmark entry point is \path{backend/scripts/evaluation/benchmark_pipeline.py}. Reproduction uses the aligned catalog, graph, FAISS artifacts, encoder, and GraphSAGE checkpoint.
+
+\end{samepage}
+\IEEEtriggeratref{7}
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\onecolumn
+\appendices
+\section{Detailed Process and Data Flow}
+\label{app:dfd}
+Figure~\ref{fig:dfd} expands the system boundary in Fig.~\ref{fig:context}. It shows the paths for authentication, case updates, idea analysis, and offline refresh.
+
+\begin{figure}[!h]
+\centering
+\includegraphics[height=.81\textheight,width=\textwidth,keepaspectratio]{figures/04-dfd-level-1.png}
+\caption{Level 1 data flow. Named stores connect to the processes that read or write their data. Offline preparation refreshes derived public retrieval resources.}
+\label{fig:dfd}
+\end{figure}
+
+\clearpage
+\section{Conceptual Data Model}
+\label{app:er}
+Figures~\ref{fig:er-catalog} and~\ref{fig:er-analysis} describe the public catalog and the records that connect users, cases, and runs to retrieved publications.
+
+\begin{figure}[!h]
+\centering
+\includegraphics[height=.405\textheight,width=.92\textwidth,keepaspectratio]{figures/03-er-sheet-1.png}
+\caption{Chen ER model of patent publications, contributors, technology codes, citations, and families.}
+\label{fig:er-catalog}
+\end{figure}
+
+\begin{figure}[!h]
+\centering
+\includegraphics[height=.405\textheight,width=.92\textwidth,keepaspectratio]{figures/03-er-sheet-2.png}
+\caption{Chen ER model of users, cases, runs, retrieved publications, evaluation records, and recommendations.}
+\label{fig:er-analysis}
+\end{figure}
+
+\clearpage
+\section{Relational Design}
+\label{app:schema}
+Figure~\ref{fig:schema} shows the implemented foreign-key mappings. Figure~\ref{fig:normalization} illustrates the catalog normalization with synthetic rows.
+
+\begin{figure}[!h]
+\centering
+\includegraphics[height=.82\textheight,width=\textwidth,keepaspectratio]{figures/05-relational-schema-mapping.png}
+\caption{MySQL relational schema. Numbered connectors trace foreign keys to the referenced columns.}
+\label{fig:schema}
+\end{figure}
+
+\clearpage
+\begin{figure}[!h]
+\centering
+\includegraphics[height=.88\textheight,width=\textwidth,keepaspectratio]{figures/05-normalization-tables.png}
+\caption{Illustrative catalog decomposition from an unnormalized record to first, second, and third normal form. The example rows explain the mapping.}
+\label{fig:normalization}
+\end{figure}
+
+\EOD
+
+\end{document}

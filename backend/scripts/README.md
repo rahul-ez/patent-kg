@@ -11,7 +11,7 @@ tools.
 | `documentation/` | Generate Chen ER sheets, relational mappings, and data-flow diagrams. | `python scripts/documentation/generate_data_flow.py` - [DFD downloads](../../docs/diagrams/data-flow.md); `generate_horizontal_schema.py` or `generate_relational_model.py` - [relational downloads](../../docs/database/README.md#chen-er-to-relational-model). |
 | `indexing/` | Build the FAISS index from `data/processed/patents.csv`. | `python scripts/indexing/build_faiss_index.py` |
 | `kg/` | Build, dump, load, or export the Neo4j graph. | `python scripts/kg/build_full_kg.py` |
-| `evaluation/` | Evaluate retrieval, benchmark pipeline performance, and generate optional offline novelty artefacts. | `python scripts/evaluation/evaluate_faiss.py`; from the repository root: `python backend/scripts/evaluation/benchmark_pipeline.py --output artifacts/performance/current.json` |
+| `evaluation/` | Evaluate retrieval and measure pipeline performance. | See [retrieval validation](../../docs/reports/retrieval-validation.md) for the BM25, FAISS, and graph comparisons and [performance verification](../../docs/reports/performance-verification.md) for the runtime benchmark. |
 | `legacy/` | Superseded NumPy retrieval experiments; not part of production. | Do not use for the React/FastAPI path. |
 
 Generated reports are written under `docs/reports/`; local data, vector indexes,
